@@ -796,7 +796,7 @@ class DiffusionPipeline(ConfigMixin, PushToHubMixin):
         max_memory = kwargs.pop("max_memory", None)
         offload_folder = kwargs.pop("offload_folder", None)
         offload_state_dict = kwargs.pop("offload_state_dict", None)
-        low_cpu_mem_usage = kwargs.pop("low_cpu_mem_usage", _LOW_CPU_MEM_USAGE_DEFAULT)
+        low_cpu_mem_usage = kwargs.pop("low_cpu_mem_usage", _LOW_CPU_MEM_USAGE_DEFAULT)    # pytorch>=1.9.0时默认为True, 否则为False
         variant = kwargs.pop("variant", None)
         use_safetensors = kwargs.pop("use_safetensors", None)
         use_onnx = kwargs.pop("use_onnx", None)
@@ -925,12 +925,12 @@ class DiffusionPipeline(ConfigMixin, PushToHubMixin):
         pipeline_class = _get_pipeline_class(
             cls,
             config=config_dict,
-            load_connected_pipeline=load_connected_pipeline,
-            custom_pipeline=custom_pipeline,
-            class_name=custom_class_name,
-            cache_dir=cache_dir,
-            revision=custom_revision,
-            trust_remote_code=trust_remote_code,
+            load_connected_pipeline=load_connected_pipeline,       # False
+            custom_pipeline=custom_pipeline,         # None
+            class_name=custom_class_name,          # None
+            cache_dir=cache_dir,           # None
+            revision=custom_revision,            # None
+            trust_remote_code=trust_remote_code,       # False
         )
 
         if device_map is not None and pipeline_class._load_connected_pipes:
@@ -951,7 +951,7 @@ class DiffusionPipeline(ConfigMixin, PushToHubMixin):
         # some modules can be passed directly to the init
         # in this case they are already instantiated in `kwargs`
         # extract them here
-        expected_modules, optional_kwargs = cls._get_signature_keys(pipeline_class)
+        expected_modules, optional_kwargs = cls._get_signature_keys(pipeline_class)    # ['processor', 'scheduler', 'text_encoder', 'transformer', 'vae'], ['sample_sigmas']
         expected_types = pipeline_class._get_signature_types()
         passed_class_obj = {k: kwargs.pop(k) for k in expected_modules if k in kwargs}
         passed_pipe_kwargs = {k: kwargs.pop(k) for k in optional_kwargs if k in kwargs}

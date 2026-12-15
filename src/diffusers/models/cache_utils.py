@@ -188,7 +188,7 @@ class CacheMixin:
         """
         from ..hooks.hooks import CacheContext, _set_cache_context
 
-        _set_cache_context(self, CacheContext(name, **kwargs))
+        _set_cache_context(self, CacheContext(name, **kwargs))     # 设置模块及子模块的所有有状态hook的上下文
 
         try:
             yield

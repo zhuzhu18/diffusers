@@ -423,7 +423,7 @@ def dispatch_attention_fn(
     if backend is None:
         # If no backend is specified, we either use the default backend (set via the DIFFUSERS_ATTN_BACKEND environment
         # variable), or we use a custom backend based on whether user is using the `attention_backend` context manager
-        backend_name, backend_fn = _AttentionBackendRegistry.get_active_backend()
+        backend_name, backend_fn = _AttentionBackendRegistry.get_active_backend()   # AttentionBackendName.NATIVE _native_attention
     else:
         # Skip the `Enum` call for members: older torch versions cannot always trace it in a full graph.
         backend_name = backend if isinstance(backend, AttentionBackendName) else AttentionBackendName(backend)
@@ -442,7 +442,7 @@ def dispatch_attention_fn(
     }
     # Equivalent to `is_torch_version(">=", "2.5.0")` — use module-level constant to avoid
     # Dynamo tracing into the lru_cache-wrapped `is_torch_version` during torch.compile.
-    if _CAN_USE_FLEX_ATTN:
+    if _CAN_USE_FLEX_ATTN:        # True
         kwargs["enable_gqa"] = enable_gqa
 
     if _AttentionBackendRegistry._checks_enabled:

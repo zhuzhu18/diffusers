@@ -88,7 +88,7 @@ class QwenImage21KVCache:
 def apply_rotary_emb_qwen(
     x: torch.Tensor,
     freqs_cis: torch.Tensor | tuple[torch.Tensor],
-    use_real: bool = True,
+    use_real: bool = True,         # False
     use_real_unbind_dim: int = -1,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -126,11 +126,11 @@ def apply_rotary_emb_qwen(
 
         return out
     else:
-        x_rotated = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
-        freqs_cis = freqs_cis.unsqueeze(1)
-        x_out = torch.view_as_real(x_rotated * freqs_cis).flatten(3)
+        x_rotated = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))   # (bs, seq_len, 32, 64), 把query或key变为复数形式
+        freqs_cis = freqs_cis.unsqueeze(1)         # (seq_len, 1, 64)
+        x_out = torch.view_as_real(x_rotated * freqs_cis).flatten(3)       # (bs, seq_len, 32, 128)
 
-        return x_out.type_as(x)
+        return x_out.type_as(x)         # (bs, seq_len, 32, 128)
 
 
 class QwenImage21TemporalTimesteps(nn.Module):
@@ -138,20 +138,20 @@ class QwenImage21TemporalTimesteps(nn.Module):
 
     def __init__(self, timestep_dim: int, max_period: int = 10000, time_factor: float = 1000.0):
         super().__init__()
-        self.timestep_dim = timestep_dim
-        self.time_factor = time_factor
+        self.timestep_dim = timestep_dim       # 256
+        self.time_factor = time_factor        # 1000
 
-        half = timestep_dim // 2
-        freqs = torch.exp(-math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half)
+        half = timestep_dim // 2         # 128
+        freqs = torch.exp(-math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half)    # (128, )
         self.register_buffer("freqs", freqs, persistent=False)
 
     def forward(self, timestep: torch.Tensor) -> torch.Tensor:
-        timestep = self.time_factor * timestep.float()
-        args = timestep[:, None] * self.freqs[None].to(timestep.device)
-        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
+        timestep = self.time_factor * timestep.float()      # (bs+1, ), 将时间步还原回0到999
+        args = timestep[:, None] * self.freqs[None].to(timestep.device)      # (bs+1, 128)
+        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)      # (bs+1, 256)
         if self.timestep_dim % 2:
             embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
-        return embedding.to(timestep.dtype)
+        return embedding.to(timestep.dtype)       # (bs+1, 256)
 
 
 class QwenImage21TimestepProjEmbeddings(nn.Module):
@@ -162,9 +162,9 @@ class QwenImage21TimestepProjEmbeddings(nn.Module):
             in_channels=256, time_embed_dim=embedding_dim, sample_proj_bias=False
         )
 
-    def forward(self, timestep: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:
-        timesteps_proj = self.time_proj(timestep)
-        return self.timestep_embedder(timesteps_proj.to(dtype=hidden_states.dtype))
+    def forward(self, timestep: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:     # (bs+1, )
+        timesteps_proj = self.time_proj(timestep)       # (bs+1, 256)
+        return self.timestep_embedder(timesteps_proj.to(dtype=hidden_states.dtype))      # (bs+1, 4096), Linear+SiLU+Linear
 
 
 class QwenImage21ZeroCenterRMSNorm(nn.Module):
@@ -175,14 +175,14 @@ class QwenImage21ZeroCenterRMSNorm(nn.Module):
 
     def __init__(self, dim: int, eps: float = 1e-5):
         super().__init__()
-        self.weight = nn.Parameter(torch.zeros(dim))
+        self.weight = nn.Parameter(torch.zeros(dim))      # 初始化为0, 不修改文本编码器输出的分布, 不加任何偏置
         self.eps = eps
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:      # (bs, seq_len, 4096)
         input_dtype = hidden_states.dtype
         hidden_states = hidden_states.float()
-        rrms = torch.rsqrt(torch.mean(hidden_states**2, dim=-1, keepdim=True) + self.eps)
-        return (hidden_states * rrms * (self.weight.float() + 1)).to(input_dtype)
+        rrms = torch.rsqrt(torch.mean(hidden_states**2, dim=-1, keepdim=True) + self.eps)     # (bs, seq_len, 1)
+        return (hidden_states * rrms * (self.weight.float() + 1)).to(input_dtype)       # (bs, seq_len, 4096)
 
 
 class QwenImage21TextProjection(nn.Module):
@@ -193,11 +193,11 @@ class QwenImage21TextProjection(nn.Module):
         self.act = nn.GELU(approximate="tanh")
         self.out_layer = nn.Linear(hidden_size, hidden_size, bias=False)
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.text_norm(hidden_states)
-        hidden_states = self.in_layer(hidden_states)
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:       # (bs, seq_len, 4096)
+        hidden_states = self.text_norm(hidden_states)        # (bs, seq_len, 4096)
+        hidden_states = self.in_layer(hidden_states)        # (bs, seq_len, 4096)
         hidden_states = self.act(hidden_states)
-        return self.out_layer(hidden_states)
+        return self.out_layer(hidden_states)           # (bs, seq_len, 4096)
 
 
 class QwenImage21SwiGLUFeedForward(nn.Module):
@@ -250,8 +250,8 @@ def _select_modulation_rows(params: torch.Tensor, target_token_mask: torch.Tenso
     """
     if target_token_mask is None:
         return params.unsqueeze(1)
-    real, zero = params[:-1].unsqueeze(1), params[-1:].unsqueeze(0)
-    return torch.where(target_token_mask.view(1, -1, 1), real, zero)
+    real, zero = params[:-1].unsqueeze(1), params[-1:].unsqueeze(0)    # (bs, 1, 4096), (1, 1, 4096), 目标图像用真实的时间步t的调制特征, 参考图像和文本用共享的时间步t=0的调制特征
+    return torch.where(target_token_mask.view(1, -1, 1), real, zero)       # 单个样本通过广播机制扩成bs, 每个样本内基于是否为目标图像token来筛选出自己的时间步调制特征
 
 
 def build_qwenimage21_block_causal_mask(
@@ -314,14 +314,14 @@ def _qwenimage21_prefix_segments(image_ids: torch.Tensor, prefix_len: int) -> li
     `image_ids` and `prefix_len`, so the model derives it once per forward rather than in every processor call —
     `tolist()` is a device sync, and there is one processor call per layer.
     """
-    prefix_ids = image_ids[:prefix_len].tolist()
+    prefix_ids = image_ids[:prefix_len].tolist()     # (seq_len, ), 文本位置为-1, 条件图像位置的各个token所属的图像id
     segments = []
     start = 0
     for index in range(1, prefix_len + 1):
         if index == prefix_len or prefix_ids[index] != prefix_ids[start]:
             segments.append((start, index, prefix_ids[start] < 0))
             start = index
-    return segments
+    return segments         # [(0, 100, -1), (101, 1024, 0),...], 分组成文本、参考图像段
 
 
 def _qwenimage21_prepare_qkv(
@@ -339,33 +339,33 @@ def _qwenimage21_prepare_qkv(
 
     # Split by `head_dim` rather than by `attn.heads`: under tensor parallelism each rank holds only its share of the
     # heads, while `attn.heads` and `attn.inner_dim` keep their full values.
-    head_dim = attn.inner_dim // attn.heads
-    query = query.unflatten(-1, (-1, head_dim))
+    head_dim = attn.inner_dim // attn.heads        # 128
+    query = query.unflatten(-1, (-1, head_dim))        # (bs, seq_len, 32, 128), 分成32个头
     key = key.unflatten(-1, (-1, head_dim))
     value = value.unflatten(-1, (-1, head_dim))
 
-    query = attn.norm_q(query).to(value.dtype)
+    query = attn.norm_q(query).to(value.dtype)       # 可学习的RMSNorm
     key = attn.norm_k(key).to(value.dtype)
 
-    if rotary_emb is not None:
-        query = apply_rotary_emb_qwen(query, rotary_emb, use_real=False)
-        key = apply_rotary_emb_qwen(key, rotary_emb, use_real=False)
+    if rotary_emb is not None:         # (seq_len, 64)
+        query = apply_rotary_emb_qwen(query, rotary_emb, use_real=False)      # (bs, seq_len, 32, 128), 对query的每个头都应用旋转位置编码
+        key = apply_rotary_emb_qwen(key, rotary_emb, use_real=False)      # (bs, seq_len, 32, 128), 对key的每个头都应用旋转位置编码
 
-    if layer_cache is not None:
-        if kv_cache_mode == "extract" and cache_write_slice is not None:
+    if layer_cache is not None:       # QwenImage21KVLayerCache(), 当前层的kv cache
+        if kv_cache_mode == "extract" and cache_write_slice is not None:      # 如果为推理且是第0个时间步
             # `clone()`, not `contiguous()`: at batch size 1 the prefix slice already counts as contiguous
             # (size-1 dims are ignored), so `contiguous()` returns the same view and the cache would pin the
             # whole prefill K/V for every step of the denoising loop.
             layer_cache.store(
                 key[:, cache_write_slice].clone(),
                 value[:, cache_write_slice].clone(),
-            )
-        elif kv_cache_mode == "cached":
+            )          # 将当前层经过旋转位置编码后的key和value缓存起来
+        elif kv_cache_mode == "cached":       # 如果为推理且是后续时间步
             cached_k, cached_v = layer_cache.get()
-            key = torch.cat([cached_k, key], dim=1)
+            key = torch.cat([cached_k, key], dim=1)       # 拼接上第0个时间步缓存下来的key和value, 注意不随着时间步更新kv cache, 始终复用第0时间步缓存的kv cache
             value = torch.cat([cached_v, value], dim=1)
 
-    seq_len_q = query.shape[1]
+    seq_len_q = query.shape[1]          # 序列长度
     return query, key, value, seq_len_q
 
 
@@ -477,7 +477,7 @@ class QwenImage21AttnProcessor:
     def __call__(
         self,
         attn: "QwenImage21Attention",
-        hidden_states: torch.Tensor,
+        hidden_states: torch.Tensor,       # 第0个时间步为(bs, seq_len+1*128*128, 4096), 其他时间步为(bs, 1*128*128, 4096)
         attention_mask: Any | None = None,
         rotary_emb: torch.Tensor | None = None,
         layer_cache: QwenImage21KVLayerCache | None = None,
@@ -488,42 +488,42 @@ class QwenImage21AttnProcessor:
     ) -> torch.Tensor:
         query, key, value, seq_len_q = _qwenimage21_prepare_qkv(
             attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
-        )
+        )        # 将query和key分成多头, 并应用旋转位置编码, prefill阶段将第0时间步的key和value缓存起来, decode阶段将缓存的key和value分别拼接上当前时间步新产生的key和value
 
-        if segments is None:
+        if segments is None:       # decode阶段, 即后续其他时间步为None
             # decode: full attention over [cached prefix, target]
             hidden_states = dispatch_attention_fn(
                 query,
                 key,
                 value,
-                attn_mask=attention_mask,
+                attn_mask=attention_mask,       # 训练和推理的prefill阶段为None, 只在推理的decode阶段bs不为1时, 才为(bs, 1, 1, seq_len+1*128*128)
                 dropout_p=0.0,
-                backend=self._attention_backend,
-                parallel_config=self._parallel_config,
-            )
-        else:
+                backend=self._attention_backend,        # None
+                parallel_config=self._parallel_config,       # None
+            )         # 使用pytorch原生的SDPA计算注意力输出
+        else:       # 训练和prefill阶段采用分段因果注意力
             # prefill: every segment attends to the keys `[0, end)` (everything before it plus its own block); text
             # segments additionally get a causal triangle over their own keys; padded text keys are dropped.
             # `attention_mask` may hold the flex `BlockMask` of the same structure, which is not used here.
-            prefix_len = segments[-1][1] if segments else 0
+            prefix_len = segments[-1][1] if segments else 0         # 前缀的长度(即参考图像token+文本token的数量)
             outputs = []
-            for start, end, is_text in segments:
+            for start, end, is_text in segments:        # 遍历每个分段, [(0, 100, -1), (101, 1024, 0),...], 分组后的文本、参考图像段, 注意不含目标图像段
                 seg_mask = None
-                if is_text:
-                    seg_len = end - start
+                if is_text:       # 如果为文本token段
+                    seg_len = end - start       # 这段文本token的长度
                     seg_mask = torch.cat(
                         [
                             torch.ones(seg_len, start, dtype=torch.bool, device=query.device),
                             torch.tril(torch.ones(seg_len, seg_len, dtype=torch.bool, device=query.device)),
                         ],
                         dim=1,
-                    )[None, None]
+                    )[None, None]         # (1, 1, seq_len, end), 当前文本段的因果mask, 能看到之前所有的段和当前文本段内自身token之前的所有token
                 if key_valid is not None:
-                    seg_key_valid = key_valid[:, None, None, :end]
-                    seg_mask = seg_key_valid if seg_mask is None else (seg_mask & seg_key_valid)
+                    seg_key_valid = key_valid[:, None, None, :end]      # (bs, 1, 1, end), 是否填充的mask, 填充位为False, 其他位置均为True
+                    seg_mask = seg_key_valid if seg_mask is None else (seg_mask & seg_key_valid)     # (bs, 1, seq_len, end), 合并后的分段mask
                 outputs.append(
                     dispatch_attention_fn(
-                        query[:, start:end],
+                        query[:, start:end],        # query只取当前分段内的token特征
                         key[:, :end],
                         value[:, :end],
                         attn_mask=seg_mask,
@@ -531,24 +531,24 @@ class QwenImage21AttnProcessor:
                         backend=None,
                         parallel_config=self._parallel_config,
                     )
-                )
+                )        # 逐个分段依次计算注意力输出 [1, 8, 32, 128] [1, 4096, 32, 128] [1, 11, 32, 128]
             outputs.append(
                 dispatch_attention_fn(
-                    query[:, prefix_len:],
-                    key,
+                    query[:, prefix_len:],       # (bs, 128*128, 32, 128), 最后的目标图像段的query
+                    key,         # 能看到所有的key和value, 不需要分段
                     value,
-                    attn_mask=None if key_valid is None else key_valid[:, None, None, :],
+                    attn_mask=None if key_valid is None else key_valid[:, None, None, :],     # 除了文本填充位, 其他位置都能看
                     dropout_p=0.0,
                     backend=None,
                     parallel_config=self._parallel_config,
-                )
+                )        # (bs, 128*128, 32, 128), 参考图像段的注意力输出
             )
-            hidden_states = torch.cat(outputs, dim=1)
+            hidden_states = torch.cat(outputs, dim=1)      # (bs, seq_len+128*128, 32, 128)
         hidden_states = hidden_states[:, :seq_len_q]
-        hidden_states = hidden_states.flatten(2, 3).type_as(query)
+        hidden_states = hidden_states.flatten(2, 3).type_as(query)      # (bs, seq_len+128*128, 4096)
 
-        hidden_states = attn.to_out[0](hidden_states)
-        return attn.to_out[1](hidden_states)
+        hidden_states = attn.to_out[0](hidden_states)      # (bs, seq_len+128*128, 4096), 一层全连接
+        return attn.to_out[1](hidden_states)         # (bs, seq_len+128*128, 4096), 一层Dropout(0.0)
 
 
 class QwenImage21Attention(torch.nn.Module, AttentionModuleMixin):
@@ -565,8 +565,8 @@ class QwenImage21Attention(torch.nn.Module, AttentionModuleMixin):
 
     def __init__(self, dim: int, heads: int, dim_head: int, eps: float = 1e-6, processor: Any | None = None):
         super().__init__()
-        self.heads = heads
-        self.inner_dim = heads * dim_head
+        self.heads = heads        # 32
+        self.inner_dim = heads * dim_head         # 4096
         # Read by `AttentionModuleMixin.fuse_projections`; 2.1 has no biases anywhere.
         self.use_bias = False
 
@@ -580,7 +580,7 @@ class QwenImage21Attention(torch.nn.Module, AttentionModuleMixin):
         self.set_processor(processor if processor is not None else self._default_processor_cls())
 
     def forward(self, hidden_states: torch.Tensor, **kwargs) -> torch.Tensor:
-        return self.processor(self, hidden_states, **kwargs)
+        return self.processor(self, hidden_states, **kwargs)     # 委托给QwenImage21AttnProcessor计算
 
 
 @maybe_allow_in_graph
@@ -592,11 +592,11 @@ class QwenImage21TransformerBlock(nn.Module):
 
     def __init__(
         self,
-        dim: int,
-        num_attention_heads: int,
-        attention_head_dim: int,
-        mlp_ratio: int = 3,
-        eps: float = 1e-6,
+        dim: int,         # 4096
+        num_attention_heads: int,       # 32
+        attention_head_dim: int,       # 128
+        mlp_ratio: int = 3,         # 3
+        eps: float = 1e-6,         # 1e-6
     ):
         super().__init__()
         self.img_norm1 = nn.LayerNorm(dim, elementwise_affine=False, eps=eps)
@@ -607,32 +607,32 @@ class QwenImage21TransformerBlock(nn.Module):
     def _modulate(
         self,
         hidden_states: torch.Tensor,
-        mod_params: torch.Tensor,
+        mod_params: torch.Tensor,         # (bs+1, 4096*2)
         target_token_mask: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        scale, gate = mod_params.chunk(2, dim=-1)
-        scale = _select_modulation_rows(scale, target_token_mask)
-        gate = _select_modulation_rows(gate, target_token_mask)
-        return hidden_states * (1 + scale), gate
+        scale, gate = mod_params.chunk(2, dim=-1)      # (bs+1, 4096), (bs+1, 4096)
+        scale = _select_modulation_rows(scale, target_token_mask)      # 第0个时间步为(bs, seq_len+128*128, 4096), 其他时间步为(bs, 128*128, 4096)
+        gate = _select_modulation_rows(gate, target_token_mask)       # 第0个时间步为(bs, seq_len+128*128, 4096), 其他时间步为(bs, 128*128, 4096)
+        return hidden_states * (1 + scale), gate          # 第0个时间步为(bs, seq_len+128*128, 4096), 其他时间步为(bs, 128*128, 4096)
 
     def forward(
         self,
-        hidden_states: torch.Tensor,
+        hidden_states: torch.Tensor,      # 第0个时间步为(bs, seq_len+1*128*128, 4096), 其他时间步为(bs, 1*128*128, 4096), 文本token和参考图像token的k、v特征已缓存, 只需计算目标图像token的q、k、v
         modulation: torch.Tensor,
         rotary_emb: torch.Tensor | None = None,
         attention_mask: Any | None = None,
-        target_token_mask: torch.Tensor | None = None,
+        target_token_mask: torch.Tensor | None = None,      # 第0个时间步为(seq_len+128*128, ), 其他时间步为(128*128, ), 目标图像token的mask
         layer_cache: QwenImage21KVLayerCache | None = None,
         kv_cache_mode: str | None = None,
-        cache_write_slice: slice | None = None,
-        segments: list[tuple[int, int, bool]] | None = None,
-        key_valid: torch.Tensor | None = None,
+        cache_write_slice: slice | None = None,        # slice(0, prefix_len)
+        segments: list[tuple[int, int, bool]] | None = None,       # 第0个时间步为None, 其他时间步为[(0, 100, -1), (101, 1024, 0),...], 分组成文本、参考图像段
+        key_valid: torch.Tensor | None = None,     # 第0个时间步为(bs, seq_len+1*128*128), 最终文本位置+目标图像位置为True, 最右边的填充位为False, 其他时间步都为None
     ) -> torch.Tensor:
-        mod1, mod2 = modulation.chunk(2, dim=-1)
+        mod1, mod2 = modulation.chunk(2, dim=-1)      # (bs+1, 4096*2), (bs+1, 4096*2)
 
-        img_modulated, img_gate1 = self._modulate(self.img_norm1(hidden_states), mod1, target_token_mask)
+        img_modulated, img_gate1 = self._modulate(self.img_norm1(hidden_states), mod1, target_token_mask)      # 第0个时间步为(bs, seq_len+128*128, 4096), 其他时间步为(bs, 128*128, 4096)
         attn_output = self.attn(
-            hidden_states=img_modulated,
+            hidden_states=img_modulated,      # 第0个时间步为(bs, seq_len+1*128*128, 4096), 其他时间步为(bs, 1*128*128, 4096)
             attention_mask=attention_mask,
             rotary_emb=rotary_emb,
             layer_cache=layer_cache,
@@ -641,7 +641,7 @@ class QwenImage21TransformerBlock(nn.Module):
             segments=segments,
             key_valid=key_valid,
         )
-        hidden_states = hidden_states + img_gate1.tanh() * attn_output
+        hidden_states = hidden_states + img_gate1.tanh() * attn_output      # 加上残差, 第0个时间步为(bs, seq_len+1*128*128, 4096), 其他时间步为(bs, 1*128*128, 4096)
 
         img_modulated2, img_gate2 = self._modulate(self.img_norm2(hidden_states), mod2, target_token_mask)
         hidden_states = hidden_states + img_gate2.tanh() * self.img_mlp(img_modulated2)
@@ -663,15 +663,15 @@ class QwenImage21Rope(nn.Module):
 
     def __init__(self, theta: int, axes_dim: list[int]):
         super().__init__()
-        self.theta = theta
-        self.axes_dim = axes_dim
+        self.theta = theta          # 10000
+        self.axes_dim = axes_dim         # [16, 56, 56]
 
-        pos_index = torch.arange(8192)
-        neg_index = torch.arange(1024).flip(0) * -1 - 1
+        pos_index = torch.arange(8192)         # (8192, ), 从0到8191
+        neg_index = torch.arange(1024).flip(0) * -1 - 1         # (1024, ), 从-1024到-1
         self.freqs = [
             torch.cat([self.rope_params(pos_index, dim, theta), self.rope_params(neg_index, dim, theta)], dim=0)
             for dim in axes_dim
-        ]
+        ]        # [(8192+1024, 8), (8192+1024, 28), (8192+1024, 28)], 预构建的频率表
 
     def rope_params(self, index: torch.Tensor, dim: int, theta: int = 10000) -> torch.Tensor:
         freqs = torch.outer(index, 1.0 / torch.pow(theta, torch.arange(0, dim, 2).to(torch.float32).div(dim)))
@@ -679,23 +679,23 @@ class QwenImage21Rope(nn.Module):
 
     def forward(
         self, img_shapes: list[tuple[int, int, int]], image_pad_mask: torch.Tensor, device: torch.device
-    ) -> torch.Tensor:
-        self.freqs = [freq.to(device) for freq in self.freqs]
+    ) -> torch.Tensor:        # [(1, 128, 128)], (seq_len+128*128, )
+        self.freqs = [freq.to(device) for freq in self.freqs]       # [(8192+1024, 8), (8192+1024, 28), (8192+1024, 28)]
 
         frame_index, height_index, width_index = [], [], []
         image_height_index, image_width_index = [], []
         cursor, position = 0, 0
-        total_len = image_pad_mask.shape[-1]
-        is_image_token = image_pad_mask.tolist()
+        total_len = image_pad_mask.shape[-1]       # 文本token+图片token的数量
+        is_image_token = image_pad_mask.tolist()        # (seq_len+128*128, )
 
         for _, height, width in img_shapes:
-            block_start = is_image_token.index(True, cursor)
-            text_len = block_start - cursor
-            frame_index.extend(range(position, position + text_len))
+            block_start = is_image_token.index(True, cursor)      # 第一个图像token的索引位置
+            text_len = block_start - cursor         # 文本token的长度
+            frame_index.extend(range(position, position + text_len))     # 文本位置索引部分
             position += text_len
 
-            cursor = block_start + height * width
-            frame_index.extend([position] * (height * width))
+            cursor = block_start + height * width        # 末尾图像token的索引位置
+            frame_index.extend([position] * (height * width))      # [0, 1, 2,...15, 16, 16,...], 所有图像token共用同一个帧索引
             position += max(height, width)
 
             image_height_index.extend([h for h in range(-(height - height // 2), height // 2) for _ in range(width)])
@@ -704,13 +704,13 @@ class QwenImage21Rope(nn.Module):
         if cursor < total_len:
             frame_index.extend(range(position, position + total_len - cursor))
 
-        frame_index = torch.tensor(frame_index, dtype=torch.long, device=device)
+        frame_index = torch.tensor(frame_index, dtype=torch.long, device=device)      # (seq_len+128*128, )
         height_index = frame_index.clone()
         width_index = frame_index.clone()
-        height_index[image_pad_mask] = torch.tensor(image_height_index, dtype=torch.long, device=device)
-        width_index[image_pad_mask] = torch.tensor(image_width_index, dtype=torch.long, device=device)
+        height_index[image_pad_mask] = torch.tensor(image_height_index, dtype=torch.long, device=device)   # (seq_len+128*128, ), 覆盖图像token部分的高度位置索引
+        width_index[image_pad_mask] = torch.tensor(image_width_index, dtype=torch.long, device=device)    # (seq_len+128*128, ), 覆盖图像token部分的宽度位置索引
 
-        return torch.cat([self.freqs[0][frame_index], self.freqs[1][height_index], self.freqs[2][width_index]], dim=-1)
+        return torch.cat([self.freqs[0][frame_index], self.freqs[1][height_index], self.freqs[2][width_index]], dim=-1)   # (seq_len+128*128, 64)
 
 
 class QwenImage21Transformer2DModel(
@@ -774,28 +774,28 @@ class QwenImage21Transformer2DModel(
         "transformer_blocks.*.img_mlp.out": "rowwise",
     }
 
-    @register_to_config
+    @register_to_config        # 将参数都注册进 _internal_dict
     def __init__(
         self,
-        patch_size: int = 1,
-        in_channels: int = 64,
-        out_channels: int | None = 64,
-        num_layers: int = 32,
-        attention_head_dim: int = 128,
-        num_attention_heads: int = 32,
-        context_in_dim: int = 4096,
-        mlp_ratio: int = 3,
-        axes_dims_rope: tuple[int, int, int] = (16, 56, 56),
-        eps: float = 1e-6,
-        causal_condition: bool = True,
+        patch_size: int = 1,         # 1
+        in_channels: int = 64,       # 64
+        out_channels: int | None = 64,       # 64
+        num_layers: int = 32,          # 32
+        attention_head_dim: int = 128,       # 128
+        num_attention_heads: int = 32,       # 32
+        context_in_dim: int = 4096,        # 4096
+        mlp_ratio: int = 3,          # 3
+        axes_dims_rope: tuple[int, int, int] = (16, 56, 56),      # [16, 56, 56]
+        eps: float = 1e-6,         # 1e-6
+        causal_condition: bool = True,          # True
     ):
         super().__init__()
-        self.out_channels = out_channels or in_channels
-        self.inner_dim = num_attention_heads * attention_head_dim
+        self.out_channels = out_channels or in_channels        # 64
+        self.inner_dim = num_attention_heads * attention_head_dim        # 4096
 
         self.pos_embed = QwenImage21Rope(theta=10000, axes_dim=list(axes_dims_rope))
         self.time_text_embed = QwenImage21TimestepProjEmbeddings(embedding_dim=self.inner_dim)
-        self.txt_in = QwenImage21TextProjection(context_in_dim, self.inner_dim, eps=eps)
+        self.txt_in = QwenImage21TextProjection(context_in_dim, self.inner_dim, eps=eps)     # RMSNorm+Linear+GeLU+Linear
         self.img_in = nn.Linear(in_channels * patch_size * patch_size, self.inner_dim, bias=False)
 
         # One shared modulation for every block: [mod1.scale, mod1.gate, mod2.scale, mod2.gate].
@@ -804,14 +804,14 @@ class QwenImage21Transformer2DModel(
         self.transformer_blocks = nn.ModuleList(
             [
                 QwenImage21TransformerBlock(
-                    dim=self.inner_dim,
-                    num_attention_heads=num_attention_heads,
-                    attention_head_dim=attention_head_dim,
-                    mlp_ratio=mlp_ratio,
-                    eps=eps,
+                    dim=self.inner_dim,        # 4096
+                    num_attention_heads=num_attention_heads,        # 32
+                    attention_head_dim=attention_head_dim,         # 128
+                    mlp_ratio=mlp_ratio,         # 3
+                    eps=eps,           # 1e-6
                 )
                 for _ in range(num_layers)
-            ]
+            ]          # 32个QwenImage21TransformerBlock
         )
 
         self.norm_out = QwenImage21AdaLayerNormContinuous(self.inner_dim, self.inner_dim, eps=eps)
@@ -839,39 +839,39 @@ class QwenImage21Transformer2DModel(
             `tuple[torch.Tensor, torch.Tensor]`: `image_ids` `(seq_len,)` with `-1` at text positions and a unique id
             per image block, and `target_token_mask` `(seq_len,)` marking the target image's tokens.
         """
-        image_positions = image_pad_mask.nonzero(as_tuple=True)[0]
-        block_lengths = [math.prod(shape) for shape in img_shapes]
+        image_positions = image_pad_mask.nonzero(as_tuple=True)[0]      # (128*128, ), 条件图像和目标图像token的索引位置
+        block_lengths = [math.prod(shape) for shape in img_shapes]       # [1*128*128, ], 条件图像经过qwen3-vl的视觉编码器后的token数, 目标图像的token数
         if sum(block_lengths) != image_positions.numel():
             raise ValueError(
                 f"img_shapes accounts for {sum(block_lengths)} image tokens but image_pad_mask marks "
                 f"{image_positions.numel()}."
             )
 
-        image_ids = torch.full_like(image_pad_mask, -1, dtype=torch.long)
+        image_ids = torch.full_like(image_pad_mask, -1, dtype=torch.long)      # (seq_len+128*128, )
         # Neuron cannot lower a tensor-repeats repeat_interleave, so build the ids from the Python block lengths.
         block_ids = torch.tensor(
             [block for block, length in enumerate(block_lengths) for _ in range(length)],
             device=image_pad_mask.device,
-        )
-        image_ids[image_positions] = block_ids
+        )        # (128*128, ), 每个图像token所属的图像id, 如[0, 0, 0,...1, 1, 1, ...]
+        image_ids[image_positions] = block_ids      # (seq_len+128*128, ), 文本位置为-1, 其他位置为各个token所属的图像id
 
-        target_token_mask = torch.zeros_like(image_pad_mask)
-        target_token_mask[image_positions[-block_lengths[-1] :]] = True
+        target_token_mask = torch.zeros_like(image_pad_mask)         # (seq_len+128*128, )
+        target_token_mask[image_positions[-block_lengths[-1] :]] = True       # 待生成的目标图像token的mask
         return image_ids, target_token_mask
 
     @apply_lora_scale("attention_kwargs")
     def forward(
         self,
-        hidden_states: torch.Tensor,
-        encoder_hidden_states: torch.Tensor,
+        hidden_states: torch.Tensor,         # (bs, num_patches, 64), 条件图像经过vae编码器后的latent级联上从正态分布采样出的噪声latent
+        encoder_hidden_states: torch.Tensor,       # (bs, seq_len, 4096), 文本+参考图经过qwen3-vl编码后的特征
         timestep: torch.Tensor,
-        img_shapes: list[list[tuple[int, int, int]]],
-        img_mask: torch.Tensor,
-        encoder_hidden_states_mask: torch.Tensor | None = None,
-        attention_kwargs: dict[str, Any] | None = None,
-        kv_cache: QwenImage21KVCache | None = None,
-        kv_cache_mode: str | None = None,
-        return_dict: bool = True,
+        img_shapes: list[list[tuple[int, int, int]]],       # [[(1, 128, 128)]], 条件图像保持宽高比缩放, 总像素为2048*2048, 再接着对宽高缩放16倍后的宽高, 内层列表最后一个为待生成的目标图像的宽高缩放16倍后的宽高
+        img_mask: torch.Tensor,        # (bs, seq_len+128*128//4)
+        encoder_hidden_states_mask: torch.Tensor | None = None,        # 有多个长度不同的文本, 且有填充时为(bs, max_seq_len), 单条文本无填充为None
+        attention_kwargs: dict[str, Any] | None = None,         # {}
+        kv_cache: QwenImage21KVCache | None = None,        # QwenImage21KVCache(32)
+        kv_cache_mode: str | None = None,         # 第0个时间步为extract, 其他时间步为cached
+        return_dict: bool = True,          # False
     ) -> torch.Tensor | Transformer2DModelOutput:
         r"""
         Args:
@@ -906,7 +906,7 @@ class QwenImage21Transformer2DModel(
                 `tuple` whose first element is the denoised latents.
         """
 
-        batch_size = hidden_states.shape[0]
+        batch_size = hidden_states.shape[0]        # (bs, num_patches, 64), vae编码器在宽高上各缩小16倍
         if kv_cache is not None and not self.config.causal_condition:
             raise ValueError(
                 "kv_cache requires `causal_condition=True`. The cache is only valid because text and condition-image "
@@ -919,84 +919,84 @@ class QwenImage21Transformer2DModel(
         if kv_cache is None and kv_cache_mode is not None:
             raise ValueError(f"kv_cache_mode is {kv_cache_mode!r} but no kv_cache was passed to hold the prefix.")
 
-        hidden_states = self.img_in(hidden_states)
-        encoder_hidden_states = self.txt_in(encoder_hidden_states)
+        hidden_states = self.img_in(hidden_states)         # (bs, num_patches, 4096), 全连接投影
+        encoder_hidden_states = self.txt_in(encoder_hidden_states)        # (bs, seq_len, 4096), RMSNorm+Linear+GeLU+Linear投影
 
         # Each vision-language image slot stands for 2x2 latent tokens, so expand those positions four-fold and drop
         # the actual latents into them. Samples share a layout, hence the single row.
-        repeats = torch.where(img_mask, _IMG_TOKENS_PER_SLOT, 1)[0]
-        image_pad_mask = torch.repeat_interleave(img_mask[0], repeats)
+        repeats = torch.where(img_mask, _IMG_TOKENS_PER_SLOT, 1)[0]       # (seq_len+128*128//4, )
+        image_pad_mask = torch.repeat_interleave(img_mask[0], repeats)      # (seq_len+128*128, ), 图像token的mask(即等于True)被复制4份, 包含参考图像和目标图像
 
-        target_tokens = math.prod(img_shapes[0][-1])
+        target_tokens = math.prod(img_shapes[0][-1])       # 1*128*128
         joint_hidden_states = torch.cat(
             [
                 encoder_hidden_states,
                 encoder_hidden_states.new_zeros(batch_size, target_tokens // 4, encoder_hidden_states.shape[2]),
             ],
             dim=1,
-        )
-        joint_hidden_states = joint_hidden_states.repeat_interleave(repeats, dim=1)
-        joint_hidden_states[:, image_pad_mask] = hidden_states
+        )        # (bs, seq_len+1*128*128//4, 4096), 参考图token特征+文本prompt特征+右填充特征+目标图像token特征
+        joint_hidden_states = joint_hidden_states.repeat_interleave(repeats, dim=1)       # (bs, seq_len+1*128*128, 4096)
+        joint_hidden_states[:, image_pad_mask] = hidden_states        # (bs, seq_len+1*128*128, 4096), 文本token映射后的特征级联图片token映射后的特征
 
-        rotary_emb = self.pos_embed(img_shapes[0], image_pad_mask, device=hidden_states.device)
-        image_ids, target_token_mask = self.build_token_metadata(image_pad_mask, img_shapes[0])
+        rotary_emb = self.pos_embed(img_shapes[0], image_pad_mask, device=hidden_states.device)      # (seq_len+128*128, 64), 极坐标形式的旋转位置编码
+        image_ids, target_token_mask = self.build_token_metadata(image_pad_mask, img_shapes[0])     # (seq_len+128*128, ), (seq_len+128*128, ), 文本位置为-1, 其他位置为各个token所属的图像id; 待生成的目标图像token的mask
 
-        timestep = timestep.to(hidden_states.dtype)
-        if self.config.causal_condition:
+        timestep = timestep.to(hidden_states.dtype)       # (bs, )
+        if self.config.causal_condition:        # True
             # Extra t=0 row; text and condition-image tokens modulate from it. `modulation_mask` selects which row
             # each token reads, and is `None` when every token shares the sampled timestep.
-            timestep = torch.cat([timestep, timestep.new_zeros(1)], dim=0)
-            modulation_mask = target_token_mask
+            timestep = torch.cat([timestep, timestep.new_zeros(1)], dim=0)     # (bs+1, )
+            modulation_mask = target_token_mask         # (seq_len+128*128, )
         else:
             modulation_mask = None
-        temb = self.time_text_embed(timestep, hidden_states)
-        modulation = self.modulation(temb)
+        temb = self.time_text_embed(timestep, hidden_states)        # (bs+1, 4096), 将预生成好的时间步(256维)投影到4096维
+        modulation = self.modulation(temb)         # (bs+1, 4096*4), SiLU+Linear
 
         # Right-padded prompt positions must never be attended to, on any path. Text positions of the joint sequence
         # line up, in order, with the non-image positions of the vision-language sequence — the two are interleaved,
         # so the mask cannot be sliced off as a prefix.
         joint_key_valid = None
-        if encoder_hidden_states_mask is not None:
+        if encoder_hidden_states_mask is not None:        # 有多个长度不同的文本, 且有填充时为(bs, max_seq_len), 单条文本无填充为None
             joint_key_valid = torch.ones(
                 batch_size, image_pad_mask.shape[0], dtype=torch.bool, device=hidden_states.device
-            )
-            text_positions = (~image_pad_mask).nonzero(as_tuple=True)[0]
-            vlm_text_positions = ~img_mask[0][: encoder_hidden_states_mask.shape[1]]
-            joint_key_valid[:, text_positions] = encoder_hidden_states_mask.bool()[:, vlm_text_positions]
+            )         # (bs, seq_len+1*128*128), 初始化为全True(目标图像位置全为True, 文本位置再进行赋值修正)
+            text_positions = (~image_pad_mask).nonzero(as_tuple=True)[0]         # (num_text_tokens, ), joint序列中文本位置的索引(仅文本token的位置, 不含参考图像和目标图像token的位置)
+            vlm_text_positions = ~img_mask[0][:encoder_hidden_states_mask.shape[1]]         # (seq_len, ), qwen3-vl输出中的文本mask(不包含目标图像token, 文本包括填充token为True, 参考图token为False)
+            joint_key_valid[:, text_positions] = encoder_hidden_states_mask.bool()[:, vlm_text_positions]       # (bs, seq_len+1*128*128), 对文本位置的mask进行修正, 最终文本位置+目标图像位置为True, 填充位为False
 
-        prefix_len = int((~target_token_mask).sum())
+        prefix_len = int((~target_token_mask).sum())        # 除目标图像以外的token数量(即文本token+参考图像token)
 
-        if kv_cache_mode == "cached":
+        if kv_cache_mode == "cached":        # 第0个时间步为extract, 其他时间步为cached
             # decode: only the target image's queries are recomputed. The block-causal mask degenerates to full
             # attention for target rows (they see the entire prefix + their own block), so only the padding mask is
             # needed.
-            joint_hidden_states = joint_hidden_states[:, prefix_len:]
-            rotary_emb = rotary_emb[prefix_len:]
-            modulation_mask = modulation_mask[prefix_len:]
-            attention_mask = None if joint_key_valid is None else joint_key_valid[:, None, None, :]
+            joint_hidden_states = joint_hidden_states[:, prefix_len:]      # (bs, 128*128, 4096), 目标图像token特征(不含文本prompt和参考图像token)
+            rotary_emb = rotary_emb[prefix_len:]        # (128*128, 64), 目标图像token的位置编码, 极坐标形式的旋转位置编码
+            modulation_mask = modulation_mask[prefix_len:]        # (128*128, ), 目标图像token的mask(参考图像和文本token被切掉，全为True)
+            attention_mask = None if joint_key_valid is None else joint_key_valid[:, None, None, :]      # 单个样本时为None, decode阶段且多个样本且有填充时为(bs, 1, 1, seq_len+1*128*128), 最终文本位置+目标图像位置为True, 最右边的填充位为False
             cache_write_slice = None
             block_segments, block_key_valid = None, None
         else:
             # prefill: the whole joint sequence. The block-causal structure goes down in whichever form the
             # installed processors read it — a flex `BlockMask`, per-segment boundaries, or both for a mixed set —
             # so neither path pays for building the other's metadata.
-            processors = [block.attn.processor for block in self.transformer_blocks]
-            needs_block_mask = any(isinstance(processor, QwenImage21FlexAttnProcessor) for processor in processors)
+            processors = [block.attn.processor for block in self.transformer_blocks]      # [QwenImage21AttnProcessor(),...]
+            needs_block_mask = any(isinstance(processor, QwenImage21FlexAttnProcessor) for processor in processors)     # False
             attention_mask = (
                 build_qwenimage21_block_causal_mask(image_ids, joint_key_valid, batch_size, hidden_states.device)
                 if needs_block_mask
                 else None
-            )
+            )          # None
             block_segments = (
                 None
                 if all(isinstance(processor, QwenImage21FlexAttnProcessor) for processor in processors)
                 else _qwenimage21_prefix_segments(image_ids, prefix_len)
-            )
-            cache_write_slice = slice(0, prefix_len) if kv_cache_mode == "extract" else None
-            block_key_valid = joint_key_valid
+            )           # [(0, 100, -1), (101, 1024, 0),...], 分组成文本、参考图像段
+            cache_write_slice = slice(0, prefix_len) if kv_cache_mode == "extract" else None      # 文本+参考图像token的索引切片, 训练时为None, 推理时且在t=0的时间步才写入kv cache
+            block_key_valid = joint_key_valid        # 推理且单样本时为None, 其他情况为(bs, seq_len+1*128*128)
 
-        for index_block, block in enumerate(self.transformer_blocks):
-            layer_cache = kv_cache.get_layer(index_block) if kv_cache is not None else None
+        for index_block, block in enumerate(self.transformer_blocks):        # 遍历32个QwenImage21TransformerBlock
+            layer_cache = kv_cache.get_layer(index_block) if kv_cache is not None else None      # QwenImage21KVLayerCache(), 当前层的kv cache
             if torch.is_grad_enabled() and self.gradient_checkpointing:
                 joint_hidden_states = self._gradient_checkpointing_func(
                     block,
@@ -1013,16 +1013,16 @@ class QwenImage21Transformer2DModel(
                 )
             else:
                 joint_hidden_states = block(
-                    hidden_states=joint_hidden_states,
-                    modulation=modulation,
-                    rotary_emb=rotary_emb,
-                    attention_mask=attention_mask,
-                    target_token_mask=modulation_mask,
-                    layer_cache=layer_cache,
-                    kv_cache_mode=kv_cache_mode,
-                    cache_write_slice=cache_write_slice,
-                    segments=block_segments,
-                    key_valid=block_key_valid,
+                    hidden_states=joint_hidden_states,      # 第0个时间步为(bs, seq_len+1*128*128, 4096), 其他时间步为(bs, 1*128*128, 4096), 文本token和参考图像token的k、v特征已缓存, 只需计算目标图像token的q、k、v
+                    modulation=modulation,        # (bs+1, 4096*4)
+                    rotary_emb=rotary_emb,          # 第0个时间步为(seq_len+128*128, 64), 其他时间步为(128*128, 64)
+                    attention_mask=attention_mask,          # 推理的第0个时间步和训练时为None, 通过segments和key_valid来确定因果mask, 推理的decode阶段处理单文本时也为None, 因为无填充, 处理多文本时为(bs, 1, 1, seq_len+1*128*128), 填充位是False
+                    target_token_mask=modulation_mask,        # 第0个时间步为(seq_len+128*128, ), 其他时间步为(128*128, ), 目标图像token的mask
+                    layer_cache=layer_cache,          # QwenImage21KVLayerCache(), 当前层的kv cache
+                    kv_cache_mode=kv_cache_mode,     # 第0个时间步为extract, 其他时间步为cached
+                    cache_write_slice=cache_write_slice,       # slice(0, prefix_len)
+                    segments=block_segments,       # 第0个时间步为None, 其他时间步为[(0, 100, -1), (101, 1024, 0),...], 分组成文本、参考图像段
+                    key_valid=block_key_valid,        # 第0个时间步为(bs, seq_len+1*128*128), 最终文本位置+目标图像位置为True, 填充位为False, 其他时间步都为None
                 )
 
         joint_hidden_states = self.norm_out(joint_hidden_states, temb, modulation_mask)

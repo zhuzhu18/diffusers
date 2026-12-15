@@ -49,8 +49,8 @@ class CacheContext:
 
 def _set_cache_context(module: torch.nn.Module, context: CacheContext | None) -> None:
     """Set (or clear, with `None`) the cache context on every stateful hook's `StateManager` under `module`."""
-    registry = HookRegistry.check_if_exists_or_initialize(module)
-    for child in (registry, *registry._get_child_registries()):
+    registry = HookRegistry.check_if_exists_or_initialize(module)      # module的_diffusers_hook(一个HookRegistry)
+    for child in (registry, *registry._get_child_registries()):      # module自身的HookRegistry和子模块的HookRegistry
         for hook_name in reversed(child._hook_order):
             hook = child.hooks[hook_name]
             if not hook._is_stateful:

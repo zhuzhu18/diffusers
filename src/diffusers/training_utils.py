@@ -412,8 +412,8 @@ def free_memory():
     """
     Runs garbage collection. Then clears the cache of the available accelerator.
     """
-    gc.collect()
-    empty_device_cache()
+    gc.collect()    # 垃圾回收
+    empty_device_cache()       # 调用torch.cuda.empty_cache()
 
 
 @contextmanager
@@ -453,7 +453,7 @@ def parse_buckets_string(buckets_str):
     if not buckets_str:
         raise ValueError("Bucket string cannot be empty.")
 
-    bucket_pairs = buckets_str.strip().split(";")
+    bucket_pairs = buckets_str.strip().split(";")     # ['h1,w1', 'h2,w2',...]
     parsed_buckets = []
     for pair_str in bucket_pairs:
         match = re.match(r"^\s*(\d+)\s*,\s*(\d+)\s*$", pair_str)
@@ -473,7 +473,7 @@ def parse_buckets_string(buckets_str):
     if not parsed_buckets:
         raise ValueError("No valid buckets found in the provided string.")
 
-    return parsed_buckets
+    return parsed_buckets       # [(h1, w1), (h2, w2),...]
 
 
 def find_nearest_bucket(h, w, bucket_options):

@@ -107,15 +107,15 @@ class VaeImageProcessor(ConfigMixin):
     @register_to_config
     def __init__(
         self,
-        do_resize: bool = True,
-        vae_scale_factor: int = 8,
-        vae_latent_channels: int = 4,
-        resample: str = "lanczos",
-        reducing_gap: int | None = None,
-        do_normalize: bool = True,
-        do_binarize: bool = False,
-        do_convert_rgb: bool = False,
-        do_convert_grayscale: bool = False,
+        do_resize: bool = True,        # True
+        vae_scale_factor: int = 8,        # 16
+        vae_latent_channels: int = 4,         # 64
+        resample: str = "lanczos",        # 'lanczos'
+        reducing_gap: int | None = None,      # None
+        do_normalize: bool = True,        # True
+        do_binarize: bool = False,         # False
+        do_convert_rgb: bool = False,        # False
+        do_convert_grayscale: bool = False,        # False
     ):
         super().__init__()
         if do_convert_rgb and do_convert_grayscale:
@@ -496,8 +496,8 @@ class VaeImageProcessor(ConfigMixin):
             if resize_mode == "default":
                 image = image.resize(
                     (width, height),
-                    resample=PIL_INTERPOLATION[self.config.resample],
-                    reducing_gap=self.config.reducing_gap,
+                    resample=PIL_INTERPOLATION[self.config.resample],     # PIL.Image.Resampling.LANCZOS
+                    reducing_gap=self.config.reducing_gap,      # None
                 )
             elif resize_mode == "fill":
                 image = self._resize_and_fill(image, width, height)
@@ -601,7 +601,7 @@ class VaeImageProcessor(ConfigMixin):
 
         width, height = (
             x - x % self.config.vae_scale_factor for x in (width, height)
-        )  # resize to integer multiple of vae_scale_factor
+        )        # 调制宽高使其为16的整数倍
 
         return height, width
 
@@ -685,15 +685,15 @@ class VaeImageProcessor(ConfigMixin):
         if isinstance(image[0], PIL.Image.Image):
             if crops_coords is not None:
                 image = [i.crop(crops_coords) for i in image]
-            if self.config.do_resize:
-                height, width = self.get_default_height_width(image[0], height, width)
-                image = [self.resize(i, height, width, resize_mode=resize_mode) for i in image]
+            if self.config.do_resize:        # True
+                height, width = self.get_default_height_width(image[0], height, width)    # 调整为16的倍数
+                image = [self.resize(i, height, width, resize_mode=resize_mode) for i in image]    # 缩放图像, 使宽高都为16的倍数
             if self.config.do_convert_rgb:
                 image = [self.convert_to_rgb(i) for i in image]
             elif self.config.do_convert_grayscale:
                 image = [self.convert_to_grayscale(i) for i in image]
-            image = self.pil_to_numpy(image)  # to np
-            image = self.numpy_to_pt(image)  # to pt
+            image = self.pil_to_numpy(image)     # (num_images, h, w, 3), 像素值已缩放到0到1之间
+            image = self.numpy_to_pt(image)      # (num_images, 3, h, w)
 
         elif isinstance(image[0], np.ndarray):
             image = np.concatenate(image, axis=0) if image[0].ndim == 4 else np.stack(image, axis=0)
@@ -720,7 +720,7 @@ class VaeImageProcessor(ConfigMixin):
                 image = self.resize(image, height, width)
 
         # expected range [0,1], normalize to [-1,1]
-        do_normalize = self.config.do_normalize
+        do_normalize = self.config.do_normalize       # True
         if do_normalize and image.min() < 0:
             warnings.warn(
                 "Passing `image` as torch tensor with value range in [-1,1] is deprecated. The expected value range for image tensor is [0,1] "
@@ -728,10 +728,10 @@ class VaeImageProcessor(ConfigMixin):
                 FutureWarning,
             )
             do_normalize = False
-        if do_normalize:
-            image = self.normalize(image)
+        if do_normalize:         # True
+            image = self.normalize(image)        # (num_images, 3, h, w), 像素值归一化到-1到1之间
 
-        if self.config.do_binarize:
+        if self.config.do_binarize:       # False
             image = self.binarize(image)
 
         return image

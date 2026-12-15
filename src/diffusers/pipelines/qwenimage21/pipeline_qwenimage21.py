@@ -59,25 +59,25 @@ EXAMPLE_DOC_STRING = """
 
 # Copied from diffusers.pipelines.qwenimage.pipeline_qwenimage.calculate_shift
 def calculate_shift(
-    image_seq_len,
-    base_seq_len: int = 256,
-    max_seq_len: int = 4096,
-    base_shift: float = 0.5,
-    max_shift: float = 1.15,
+    image_seq_len,        # vae的隐空间中latent展平后的序列长度
+    base_seq_len: int = 256,        # 256
+    max_seq_len: int = 4096,        # 4096
+    base_shift: float = 0.5,        # 0.5
+    max_shift: float = 1.15,        # 0.9
 ):
     m = (max_shift - base_shift) / (max_seq_len - base_seq_len)
     b = base_shift - m * base_seq_len
     mu = image_seq_len * m + b
-    return mu
+    return mu         # 采样时对均匀时间步的偏移系数mu, base_seq_len对应0.5, max_seq_len对应0.9, 根据实际序列长度在二者之间插值
 
 
 # Copied from diffusers.pipelines.qwenimage.pipeline_qwenimage.retrieve_timesteps
 def retrieve_timesteps(
     scheduler,
-    num_inference_steps: int | None = None,
+    num_inference_steps: int | None = None,      # 40, 反向去噪的步数
     device: str | torch.device | None = None,
-    timesteps: list[int] | None = None,
-    sigmas: list[float] | None = None,
+    timesteps: list[int] | None = None,      # None
+    sigmas: list[float] | None = None,       # (40, )
     **kwargs,
 ):
     r"""
@@ -103,9 +103,9 @@ def retrieve_timesteps(
         `tuple[torch.Tensor, int]`: A tuple where the first element is the timestep schedule from the scheduler and the
         second element is the number of inference steps.
     """
-    if timesteps is not None and sigmas is not None:
+    if timesteps is not None and sigmas is not None:       # None
         raise ValueError("Only one of `timesteps` or `sigmas` can be passed. Please choose one to set custom values")
-    if timesteps is not None:
+    if timesteps is not None:      # None
         accepts_timesteps = "timesteps" in set(inspect.signature(scheduler.set_timesteps).parameters.keys())
         if not accepts_timesteps:
             raise ValueError(
@@ -122,7 +122,7 @@ def retrieve_timesteps(
                 f"The current scheduler class {scheduler.__class__}'s `set_timesteps` does not support custom"
                 f" sigmas schedules. Please check whether you are using the correct scheduler."
             )
-        scheduler.set_timesteps(sigmas=sigmas, device=device, **kwargs)
+        scheduler.set_timesteps(sigmas=sigmas, device=device, **kwargs)      # 先将均匀分布的sigmas向较大的sigma方向指数平移, 再将终点拉伸到0.02, 时间步范围为1000~20
         timesteps = scheduler.timesteps
         num_inference_steps = len(timesteps)
     else:
@@ -150,7 +150,7 @@ def calculate_dimensions(target_area, ratio):
     width = math.sqrt(target_area * ratio)
     height = width / ratio
 
-    width = round(width / 32) * 32
+    width = round(width / 32) * 32         # qwen3-vl的视觉编码器要求分辨率为16的倍数, 还有2*2的patch merger必须为2的倍数
     height = round(height / 32) * 32
 
     return width, height, None
@@ -200,12 +200,12 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
             processor=processor,
             transformer=transformer,
             scheduler=scheduler,
-        )
-        self.register_to_config(sample_sigmas=sample_sigmas)
+        )        # 将各个子模块都注册进_internal_dict
+        self.register_to_config(sample_sigmas=sample_sigmas)      # 将sample_sigmas参数名和值也注册进_internal_dict
         # The VAE compresses 16x spatially and the transformer consumes latents unpatched, so one token covers a 16x16
         # pixel tile.
         self.vae_scale_factor = 16
-        self.latent_channels = self.vae.config.z_dim if getattr(self, "vae", None) else 64
+        self.latent_channels = self.vae.config.z_dim if getattr(self, "vae", None) else 64       # 64
         self.image_processor = VaeImageProcessor(
             vae_scale_factor=self.vae_scale_factor, vae_latent_channels=self.latent_channels
         )
@@ -228,14 +228,14 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         # tokenized system message rather than hardcoded, so it tracks the processor's template.
         sys_message = [{"role": "system", "content": [{"type": "text", "text": self.sys_prompt}]}]
         sys_tokens = self.processor.apply_chat_template(sys_message, tokenize=True, return_dict=False)
-        self._drop_idx = len(sys_tokens[0])
-        self._img_token_id = self.processor.tokenizer.encode("<|image_pad|>")[0]
+        self._drop_idx = len(sys_tokens[0])        # 系统提示词的长度
+        self._img_token_id = self.processor.tokenizer.encode("<|image_pad|>")[0]       # 151655
 
     def _extract_masked_hidden(self, hidden_states: torch.Tensor, mask: torch.Tensor):
-        bool_mask = mask.bool()
-        valid_lengths = bool_mask.sum(dim=1)
-        selected = hidden_states[bool_mask]
-        return torch.split(selected, valid_lengths.tolist(), dim=0)
+        bool_mask = mask.bool()        # (bs, 30)
+        valid_lengths = bool_mask.sum(dim=1)       # (bs, ), 每个文本序列的有效长度(即去除左填充后的token数)
+        selected = hidden_states[bool_mask]     # (valid_len, 4096), 取出每个句子生成的有效hidden_state, 展平拼接在一起
+        return torch.split(selected, valid_lengths.tolist(), dim=0)     # ((cur_valid_len, 4096),...), 每个句子的有效hidden_state
 
     def _get_qwen_prompt_embeds(
         self,
@@ -247,10 +247,10 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         prompt = [prompt] if isinstance(prompt, str) else prompt
         # Qwen has no bos token, so an empty string leaves the encoder with nothing to read.
         prompt = [" " if not p else p for p in prompt]
-        is_t2i = image is None
+        is_t2i = image is None        # True
 
         if is_t2i:
-            prompts = [self.prompt_template_t2i.format(t) for t in prompt]
+            prompts = [self.prompt_template_t2i.format(t) for t in prompt]     # 将每个prompt放在系统提示词串联用户提示词中
         else:
             prompts = []
             condition_pil_list = []
@@ -261,8 +261,8 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                     replace += f" <image{i}><|vision_start|><|image_pad|><|vision_end|>"
                 template = self.prompt_template_ti2i.replace(
                     "<image1><|vision_start|><|image_pad|><|vision_end|>", replace
-                )
-                prompts.append(template.format(t))
+                )       # 将条件图像的模板预定义的单张图prompt替换成多张图prompt
+                prompts.append(template.format(t))        # 将文本prompt填充到模板中
             # Each prompt's template repeats the `<|image_pad|>` placeholders, so hand the processor one set of
             # images per prompt, in the order the placeholders appear.
             for _ in prompt:
@@ -273,7 +273,7 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                         # The checkpoint was trained with the alpha composited over white for the vision encoder.
                         # Only this copy is flattened; the VAE still reads all four channels.
                         white = PILImage.new("RGB", img.size, (255, 255, 255))
-                        white.paste(img, mask=img.getchannel("A"))
+                        white.paste(img, mask=img.getchannel("A"))       # 4通道的透明图转为3通道的RGB图, qwen3-VL只接受3通道图
                         img = white
                     condition_pil_list.append(img)
 
@@ -288,7 +288,7 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         if not is_t2i:
             processor_kwargs["images"] = condition_pil_list
 
-        model_inputs = self.processor(**processor_kwargs).to(device)
+        model_inputs = self.processor(**processor_kwargs).to(device)    # {'input_ids': (bs, 30), 'attention_mask': (bs, 30), 'mm_token_type_ids': (bs, 30)}, 可能包含条件图像的所有token占位符
 
         forward_kwargs = {
             "input_ids": model_inputs.input_ids,
@@ -296,9 +296,9 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
             "output_hidden_states": True,
         }
         if not is_t2i and hasattr(model_inputs, "pixel_values"):
-            forward_kwargs.update(pixel_values=model_inputs.pixel_values, image_grid_thw=model_inputs.image_grid_thw)
+            forward_kwargs.update(pixel_values=model_inputs.pixel_values, image_grid_thw=model_inputs.image_grid_thw)     # {'pixel_values': (num_patches, 1536), 'image_grid_thw': (1, 3)}
         if hasattr(model_inputs, "mm_token_type_ids"):
-            forward_kwargs["mm_token_type_ids"] = model_inputs.mm_token_type_ids
+            forward_kwargs["mm_token_type_ids"] = model_inputs.mm_token_type_ids      # (bs, 30)
 
         # `hidden_states[-1]` has to be the last decoder layer's output, before the text encoder's final RMSNorm:
         # that is what the transformer was trained on. It is what transformers 4.x returns there, but from
@@ -307,41 +307,41 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         # returning the module's input replaces its output, which neutralizes the norm for this call on either version.
         # TODO: replace this with `tie_last_hidden_states=False` in the text encoder's config, which
         # huggingface/transformers#48087 adds, once that ships in a stable transformers release (5.18).
-        text_model = getattr(self.text_encoder.model, "language_model", self.text_encoder.model)
-        handle = text_model.norm.register_forward_hook(lambda module, args, output: args[0])
+        text_model = getattr(self.text_encoder.model, "language_model", self.text_encoder.model)     # Qwen3VLTextModel()
+        handle = text_model.norm.register_forward_hook(lambda module, args, output: args[0])     # 拦截最后一层Qwen3VLTextRMSNorm的输入
         try:
             outputs = self.text_encoder(**forward_kwargs)
         finally:
             handle.remove()
-        hidden_states = outputs.hidden_states[-1]
+        hidden_states = outputs.hidden_states[-1]       # (bs, 30, 4096), 取出最后一层的文本编码(混合了文本token和参考图像token特征)
 
-        split_hidden_states = list(self._extract_masked_hidden(hidden_states, model_inputs.attention_mask))
-        split_hidden_states = [e[self._drop_idx :] for e in split_hidden_states]
+        split_hidden_states = list(self._extract_masked_hidden(hidden_states, model_inputs.attention_mask))        # [(cur_valid_len, 4096),...], 每个句子的有效hidden_state(已去除左填充的无效token特征)
+        split_hidden_states = [e[self._drop_idx :] for e in split_hidden_states]        # [(cur_valid_len, 4096),...], 进一步对每个句子去除系统提示词对应的hidden_state部分
 
         image_pad_mask = [
             (sample_ids[sample_mask.bool()] == self._img_token_id)
             for sample_ids, sample_mask in zip(model_inputs.input_ids, model_inputs.attention_mask)
-        ]
-        image_pad_mask = [e[self._drop_idx :] for e in image_pad_mask]
+        ]         # [(valid_len, ),...], 每个有效输入序列(即去除填充后)中条件图像token的mask, 只有带条件图像的输入才有<|image_pad|>
+        image_pad_mask = [e[self._drop_idx :] for e in image_pad_mask]       # [(cur_valid_len, ),...], 每个有效输入序列去除系统提示词后的条件图像token的mask
 
-        attn_mask_list = [torch.ones(e.size(0), dtype=torch.long, device=e.device) for e in split_hidden_states]
-        max_seq_len = max(e.size(0) for e in split_hidden_states)
+        attn_mask_list = [torch.ones(e.size(0), dtype=torch.long, device=e.device) for e in split_hidden_states]     # [(cur_valid_len, ),...]
+        max_seq_len = max(e.size(0) for e in split_hidden_states)      # 最长的序列的长度
         prompt_embeds = torch.stack(
             [torch.cat([u, u.new_zeros(max_seq_len - u.size(0), u.size(1))]) for u in split_hidden_states]
-        )
+        )          # (bs, max_seq_len, 4096), 已去除系统提示词部分的hidden_state(统一右填充到最长的长度)
         encoder_attention_mask = torch.stack(
             [torch.cat([u, u.new_zeros(max_seq_len - u.size(0))]) for u in attn_mask_list]
-        )
-        image_pad_mask = torch.stack([torch.cat([u, u.new_zeros(max_seq_len - u.size(0))]) for u in image_pad_mask])
+        )         # (bs, max_seq_len)
+        image_pad_mask = torch.stack([torch.cat([u, u.new_zeros(max_seq_len - u.size(0))]) for u in image_pad_mask])    # (bs, max_seq_len), 去除填充、系统提示词后补齐到最长序列的条件图像token的mask
 
-        return prompt_embeds, encoder_attention_mask, image_pad_mask
+        return prompt_embeds, encoder_attention_mask, image_pad_mask      # (bs, max_seq_len, 4096), (bs, max_seq_len), (bs, max_seq_len), 已去除系统提示词部分的hidden_state
 
     def encode_prompt(
         self,
         prompt: str | list[str],
         image: list[PipelineImageInput] | None = None,
         device: torch.device | None = None,
-        num_images_per_prompt: int = 1,
+        num_images_per_prompt: int = 1,      # 每个prompt需要生成的图像数量
         prompt_embeds: torch.Tensor | None = None,
         prompt_embeds_mask: torch.Tensor | None = None,
         image_pad_mask: torch.Tensor | None = None,
@@ -359,13 +359,13 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
             prompt_embeds (`torch.Tensor`, *optional*):
                 Pre-generated text embeddings. Skips encoding when provided.
         """
-        device = device or self._execution_device
+        device = device or self._execution_device        # device('cuda:0')
 
-        prompt = [prompt] if isinstance(prompt, str) else prompt
-        batch_size = len(prompt) if prompt_embeds is None else prompt_embeds.shape[0]
+        prompt = [prompt] if isinstance(prompt, str) else prompt         # ['xxx'], 输入的提示词
+        batch_size = len(prompt) if prompt_embeds is None else prompt_embeds.shape[0]        # 1
 
-        if prompt_embeds is None:
-            prompt_embeds, prompt_embeds_mask, image_pad_mask = self._get_qwen_prompt_embeds(prompt, image, device)
+        if prompt_embeds is None:        # None
+            prompt_embeds, prompt_embeds_mask, image_pad_mask = self._get_qwen_prompt_embeds(prompt, image, device)   # (bs, max_seq_len, 4096), (bs, max_seq_len), (bs, max_seq_len), 已去除系统提示词部分的hidden_state
         elif image_pad_mask is None:
             if image is not None:
                 raise ValueError(
@@ -376,14 +376,14 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
             image_pad_mask = prompt_embeds.new_zeros(prompt_embeds.shape[:2], dtype=torch.bool)
 
         _, seq_len, _ = prompt_embeds.shape
-        prompt_embeds = prompt_embeds.repeat(1, num_images_per_prompt, 1)
-        prompt_embeds = prompt_embeds.view(batch_size * num_images_per_prompt, seq_len, -1)
+        prompt_embeds = prompt_embeds.repeat(1, num_images_per_prompt, 1)     # (bs, seq_len, 4096)
+        prompt_embeds = prompt_embeds.view(batch_size * num_images_per_prompt, seq_len, -1)       # (bs, seq_len, 4096)
         # `repeat(1, n)` on the 2D mask, so its rows interleave the same way the 3D embeddings' do. With
         # `repeat(1, n, 1)` the mask picks up a leading axis and the rows come out tiled instead, which pairs each
         # sample with another prompt's padding.
         if prompt_embeds_mask is not None:
-            prompt_embeds_mask = prompt_embeds_mask.repeat(1, num_images_per_prompt)
-            prompt_embeds_mask = prompt_embeds_mask.view(batch_size * num_images_per_prompt, seq_len)
+            prompt_embeds_mask = prompt_embeds_mask.repeat(1, num_images_per_prompt)       # (bs, max_seq_len)
+            prompt_embeds_mask = prompt_embeds_mask.view(batch_size * num_images_per_prompt, seq_len)      # (bs, max_seq_len)
 
         # Without padding there is nothing to mask, and a mask that carries no information costs the attention
         # backends that reject one outright.
@@ -415,14 +415,15 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
     @staticmethod
     def _pack_latents(latents, batch_size, num_channels_latents, height, width):
         # 2.1 consumes latents unpatched, so packing is a plain spatial flatten.
+        # return latents = latents.permute(0, 2, 1, 3, 4).view(batch_size, num_channels_latents, -1).transpose(1, 2)  # b, 1, c, h, w
         return latents.view(batch_size, num_channels_latents, height * width).transpose(1, 2)
 
     @staticmethod
     def _unpack_latents(latents, height, width, vae_scale_factor):
         batch_size, _, channels = latents.shape
-        height = 2 * (int(height) // (vae_scale_factor * 2))
-        width = 2 * (int(width) // (vae_scale_factor * 2))
-        latents = latents.transpose(1, 2).reshape(batch_size, channels, 1, height, width)
+        height = 2 * (int(height) // (vae_scale_factor * 2))     # 128
+        width = 2 * (int(width) // (vae_scale_factor * 2))       # 128
+        latents = latents.transpose(1, 2).reshape(batch_size, channels, 1, height, width)     # (bs, 64, 1, 128, 128)
         return latents
 
     # Copied from diffusers.pipelines.qwenimage.pipeline_qwenimage_edit.QwenImageEditPipeline._encode_vae_image
@@ -452,8 +453,8 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
     def prepare_latents(
         self, images, batch_size, num_channels_latents, height, width, dtype, device, generator, latents=None
     ):
-        height = 2 * (int(height) // (self.vae_scale_factor * 2))
-        width = 2 * (int(width) // (self.vae_scale_factor * 2))
+        height = 2 * (int(height) // (self.vae_scale_factor * 2))        # 128, 经过VAE编码后的latent再经过packing后的高度
+        width = 2 * (int(width) // (self.vae_scale_factor * 2))        # 128, 经过VAE编码后的latent再经过packing后的高度
 
         if isinstance(generator, list) and len(generator) != batch_size:
             raise ValueError(
@@ -464,7 +465,7 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         image_latents = None
         if images is not None:
             all_image_latents = []
-            for image in images:
+            for image in images:       # [(1, 3, h, w),...], 宽高都已调整为16的倍数, 像素值已归一化到-1到1之间
                 image = image.to(device=device, dtype=dtype)
                 encoded = self._encode_vae_image(image, generator)
                 if batch_size > encoded.shape[0]:
@@ -481,14 +482,14 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                 )
             image_latents = torch.cat(all_image_latents, dim=1)
 
-        if latents is None:
-            shape = (batch_size, 1, num_channels_latents, height, width)
-            latents = randn_tensor(shape, generator=generator, device=device, dtype=dtype)
-            latents = self._pack_latents(latents, batch_size, num_channels_latents, height, width)
+        if latents is None:      # None
+            shape = (batch_size, 1, num_channels_latents, height, width)      # (bs, 1, 64, 128, 128)
+            latents = randn_tensor(shape, generator=generator, device=device, dtype=dtype)      # (bs, 1, 64, 128, 128), 采样的标准高斯噪声
+            latents = self._pack_latents(latents, batch_size, num_channels_latents, height, width)     # (bs, 128*128, 64), 将latents展平
         else:
             latents = latents.to(device=device, dtype=dtype)
 
-        return latents, image_latents
+        return latents, image_latents       # (bs, 128*128, 64), None
 
     @property
     def attention_kwargs(self):
@@ -514,9 +515,9 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         image: PipelineImageInput | None = None,
         negative_prompt: str | list[str] = None,
         true_cfg_scale: float = 1.0,
-        height: int | None = None,
-        width: int | None = None,
-        num_inference_steps: int = 40,
+        height: int | None = None,          # 待生成的目标图像的高度
+        width: int | None = None,         # 待生成的目标图像的宽度
+        num_inference_steps: int = 40,        # 40
         sigmas: list[float] | None = None,
         num_images_per_prompt: int = 1,
         generator: torch.Generator | list[torch.Generator] | None = None,
@@ -530,7 +531,7 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         attention_kwargs: dict[str, Any] | None = None,
         callback_on_step_end: Callable[[int, int, dict], None] | None = None,
         callback_on_step_end_tensor_inputs: list[str] = ["latents"],
-        output_resolution: int = 1024,
+        output_resolution: int = 1024,          # 参考图像缩放后的分辨率, 保持宽高比的缩放至面积为1024*1024
         use_kv_cache: bool = True,
     ) -> QwenImagePipelineOutput | tuple:
         r"""
@@ -604,7 +605,7 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
             [`~pipelines.qwenimage.QwenImagePipelineOutput`] if `return_dict` is True, otherwise a `tuple` whose first
             element is a list with the generated images.
         """
-        if image is not None:
+        if image is not None:        # 若不为None, 则传入了参考图, 图像编辑模式
             # The text encoder reads each condition image as vision context, so the pixels have to be there. Normalize
             # to PIL up front, and everything downstream — the aspect ratio below, the resize, the VAE — sees one type.
             image = image if isinstance(image, list) else [image]
@@ -635,10 +636,10 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         height = height or output_resolution
         width = width or output_resolution
 
-        self.check_inputs(prompt, height, width, prompt_embeds, callback_on_step_end_tensor_inputs)
+        self.check_inputs(prompt, height, width, prompt_embeds, callback_on_step_end_tensor_inputs)   # 检查宽高是否都为32的倍数, 是否同时传递了prompt和prompt_embeds, callback_on_step_end_tensor_inputs列表中的字段是否为允许的字段
 
-        multiple_of = self.vae_scale_factor * 2
-        width = width // multiple_of * multiple_of
+        multiple_of = self.vae_scale_factor * 2        # 32
+        width = width // multiple_of * multiple_of        # 宽高同时调整为32的倍数
         height = height // multiple_of * multiple_of
 
         self._attention_kwargs = attention_kwargs or {}
@@ -652,7 +653,7 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         else:
             batch_size = prompt_embeds.shape[0]
 
-        device = self._execution_device
+        device = self._execution_device      # device(type='cuda'), 启用分组卸载时优先从onload_device获取
 
         # 1. Preprocess condition images: one resize feeds both the text encoder and the VAE.
         input_image_sizes, input_images, vae_images = [], None, None
@@ -664,12 +665,12 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                 image_width, image_height = img.size
                 input_width, input_height, _ = calculate_dimensions(
                     output_resolution * output_resolution, image_width / image_height
-                )
+                )        # 保持宽高比缩放后的宽度和高度，总像素等于1024*1024, 且宽高都调整为32的倍数
                 input_image_sizes.append((input_width, input_height))
-                input_images.append(self.image_processor.resize(img, width=input_width, height=input_height))
+                input_images.append(self.image_processor.resize(img, width=input_width, height=input_height))    # 将当前条件图像保持宽高比缩放到指定分辨率的总像素数
                 vae_images.append(
                     self.image_processor.preprocess(img, width=input_width, height=input_height).unsqueeze(2)
-                )
+                )        # [(1, 3, h, w),...], 宽高都已调整为16的倍数, 像素值已归一化到-1到1之间
 
         # 2. Encode prompt
         # The mask is not part of the condition: `encode_prompt` returns `None` for it when nothing is padded, so
@@ -687,13 +688,13 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
             )
 
         prompt_embeds, prompt_embeds_mask, image_pad_mask = self.encode_prompt(
-            image=input_images,
-            prompt=prompt,
-            prompt_embeds=prompt_embeds,
-            prompt_embeds_mask=prompt_embeds_mask,
-            device=device,
-            num_images_per_prompt=num_images_per_prompt,
-        )
+            image=input_images,         # None
+            prompt=prompt,         # 'xxx', 输入的提示词
+            prompt_embeds=prompt_embeds,        # None
+            prompt_embeds_mask=prompt_embeds_mask,       # None
+            device=device,          # device(type='cuda')
+            num_images_per_prompt=num_images_per_prompt,      # 1
+        )       # (bs, 16, 4096), None, (bs, 16), 当只有一个prompt时, 文本编码器的输出无需填充, prompt_embeds_mask被置为None
         if do_true_cfg:
             negative_prompt_embeds, negative_prompt_embeds_mask, negative_image_pad_mask = self.encode_prompt(
                 image=input_images,
@@ -702,47 +703,47 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                 prompt_embeds_mask=negative_prompt_embeds_mask,
                 device=device,
                 num_images_per_prompt=num_images_per_prompt,
-            )
+            )          # (bs, 16, 4096), None, (bs, 16)
 
         # 3. Prepare latents
-        num_channels_latents = self.transformer.config.in_channels
+        num_channels_latents = self.transformer.config.in_channels         # 64
         latents, input_images_latents = self.prepare_latents(
-            vae_images,
-            batch_size * num_images_per_prompt,
-            num_channels_latents,
-            height,
-            width,
-            prompt_embeds.dtype,
+            vae_images,        # None
+            batch_size * num_images_per_prompt,       # 1*1
+            num_channels_latents,        # 64
+            height,        # 2048
+            width,         # 2048
+            prompt_embeds.dtype,        # bfloat16
             device,
-            generator,
-            latents,
-        )
+            generator,       # 随机数种子生成器
+            latents,        # None
+        )        # (bs, 128*128, 64), None, 采样的标准高斯噪声
 
         img_shapes = [
             [
                 *[
                     (1, vae_height // self.vae_scale_factor, vae_width // self.vae_scale_factor)
                     for vae_width, vae_height in input_image_sizes
-                ],
-                (1, height // self.vae_scale_factor, width // self.vae_scale_factor),
+                ],        # 条件图像保持宽高比缩放, 总像素为2048*2048, 再接着对宽高缩放16倍后的宽高
+                (1, height // self.vae_scale_factor, width // self.vae_scale_factor),     # 待生成的目标图像的宽高缩放16倍后的宽高
             ]
-        ] * batch_size
+        ] * batch_size        # [[(1, 128, 128)]], 所有条件图像和目标图像的latent形状, t, h, w
 
         # 4. Prepare timesteps
-        if sigmas is None:
-            sigmas = self.config.sample_sigmas
+        if sigmas is None:         # None
+            sigmas = self.config.sample_sigmas         # None
             if sigmas is None:
-                sigmas = np.linspace(1.0, 1 / num_inference_steps, num_inference_steps)
+                sigmas = np.linspace(1.0, 1 / num_inference_steps, num_inference_steps)       # (40, ), 做40步去噪, 每步的去噪强度
         mu = calculate_shift(
-            latents.shape[1],
-            self.scheduler.config.get("base_image_seq_len", 256),
-            self.scheduler.config.get("max_image_seq_len", 4096),
-            self.scheduler.config.get("base_shift", 0.5),
-            self.scheduler.config.get("max_shift", 1.15),
-        )
+            latents.shape[1],      # vae的隐空间中latent展平后的序列长度
+            self.scheduler.config.get("base_image_seq_len", 256),     # 256
+            self.scheduler.config.get("max_image_seq_len", 4096),      # 8192
+            self.scheduler.config.get("base_shift", 0.5),        # 0.5
+            self.scheduler.config.get("max_shift", 1.15),        # 0.9
+        )       # 1.3129, 根据latent的序列长度插值算出时间步的偏移系数mu, 序列越长该值越大
         timesteps, num_inference_steps = retrieve_timesteps(
             self.scheduler, num_inference_steps, device, sigmas=sigmas, mu=mu
-        )
+        )       # (40, ), 40, 指数平移后的40个时间步, mu大于0时向较大sigma的方向平移, mu小于0时向较小sigma的方向平移
         num_warmup_steps = max(len(timesteps) - num_inference_steps * self.scheduler.order, 0)
         self._num_timesteps = len(timesteps)
 
@@ -750,50 +751,50 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
         # The slots follow each mask's own batch size: `latents` is already expanded by `num_images_per_prompt`
         # while the masks are not, and the transformer reads the layout from row 0 because samples share it.
         def append_target_slots(mask):
-            return torch.cat([mask, mask.new_ones(mask.shape[0], latents.shape[1] // 4)], dim=1)
+            return torch.cat([mask, mask.new_ones(mask.shape[0], latents.shape[1] // 4)], dim=1)       # (bs, 16+128*128//4), 文本prompt和vae latent的填充掩码(仅vae latent部分为True)
 
-        image_pad_mask = append_target_slots(image_pad_mask)
+        image_pad_mask = append_target_slots(image_pad_mask)        # (bs, 16+128*128//4), 级联上待生成的目标图像latent token的槽位
         if do_true_cfg:
             negative_image_pad_mask = append_target_slots(negative_image_pad_mask)
 
         # Text and condition-image keys and values are step-independent under `causal_condition`, so the first step
         # prefills them and later steps only recompute the target image's tokens.
-        num_blocks = len(self.transformer.transformer_blocks)
-        cache_enabled = use_kv_cache and self.transformer.config.causal_condition
+        num_blocks = len(self.transformer.transformer_blocks)          # 32
+        cache_enabled = use_kv_cache and self.transformer.config.causal_condition       # True
         cond_cache = QwenImage21KVCache(num_blocks) if cache_enabled else None
         neg_cache = QwenImage21KVCache(num_blocks) if cache_enabled and do_true_cfg else None
 
         # 5. Denoising loop
-        self.scheduler.set_begin_index(0)
+        self.scheduler.set_begin_index(0)         # 设置时间步的起始索引
         with self.progress_bar(total=num_inference_steps) as progress_bar:
-            for i, t in enumerate(timesteps):
+            for i, t in enumerate(timesteps):        # 遍历每个时间步
                 if self.interrupt:
                     # `continue` would skip the step that prefills the cache and leave the next one decoding from an
                     # empty one, so stop the loop instead.
                     break
 
-                self._current_timestep = t
+                self._current_timestep = t        # 当前的时间步
                 kv_mode = "extract" if (cache_enabled and i == 0) else ("cached" if cache_enabled else None)
 
-                latent_model_input = latents
+                latent_model_input = latents         # (bs, 128*128, 64)
                 if input_images_latents is not None:
-                    latent_model_input = torch.cat([input_images_latents, latents], dim=1)
+                    latent_model_input = torch.cat([input_images_latents, latents], dim=1)     # (bs, num_cond_patches+128*128, 64), 条件图像经过vae编码器后的latent级联上从正态分布采样出的噪声latent
 
-                timestep = t.expand(latents.shape[0]).to(latents.dtype)
+                timestep = t.expand(latents.shape[0]).to(latents.dtype)      # (bs, )
                 with self.transformer.cache_context("cond"):
                     noise_pred = self.transformer(
-                        hidden_states=latent_model_input,
-                        timestep=timestep / 1000,
-                        encoder_hidden_states=prompt_embeds,
-                        encoder_hidden_states_mask=prompt_embeds_mask,
-                        img_shapes=img_shapes,
-                        img_mask=image_pad_mask,
-                        attention_kwargs=self.attention_kwargs,
-                        kv_cache=cond_cache,
-                        kv_cache_mode=kv_mode,
+                        hidden_states=latent_model_input,       # (bs, 128*128, 64)
+                        timestep=timestep / 1000,        # (bs, )
+                        encoder_hidden_states=prompt_embeds,        # (bs, 16, 4096)
+                        encoder_hidden_states_mask=prompt_embeds_mask,        # 有多个长度不同的文本, 且有填充时为(bs, max_seq_len), 单条文本无填充为None
+                        img_shapes=img_shapes,        # [[(1, 128, 128)]]
+                        img_mask=image_pad_mask,       # (bs, 16+128*128//4), 条件图像和待生成的目标图像的token占位符mask
+                        attention_kwargs=self.attention_kwargs,         # {}
+                        kv_cache=cond_cache,        # QwenImage21KVCache()
+                        kv_cache_mode=kv_mode,      # 第0个时间步为extract, 其他时间步为cached
                         return_dict=False,
-                    )[0]
-                noise_pred = noise_pred[:, -latents.size(1) :]
+                    )[0]         # (bs, 16+128*128, 64)
+                noise_pred = noise_pred[:, -latents.size(1) :]        # (bs, 128*128, 64), 只取最后的目标图像部分的token, 前面有文本token和条件图像token
 
                 if do_true_cfg:
                     with self.transformer.cache_context("uncond"):
@@ -808,18 +809,18 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                             kv_cache=neg_cache,
                             kv_cache_mode=kv_mode,
                             return_dict=False,
-                        )[0]
-                    neg_noise_pred = neg_noise_pred[:, -latents.size(1) :]
-                    noise_pred = neg_noise_pred + true_cfg_scale * (noise_pred - neg_noise_pred)
+                        )[0]         # (bs, 16+128*128, 64)
+                    neg_noise_pred = neg_noise_pred[:, -latents.size(1) :]       # (bs, 128*128, 64), 取出最后的目标图像部分的特征
+                    noise_pred = neg_noise_pred + true_cfg_scale * (noise_pred - neg_noise_pred)      # (bs, 128*128, 64)
 
                 latents_dtype = latents.dtype
-                latents = self.scheduler.step(noise_pred, t, latents, return_dict=False)[0]
+                latents = self.scheduler.step(noise_pred, t, latents, return_dict=False)[0]    # (bs, 128*128, 64), 用模型预测的流匹配的速度, 对当前噪声输入做一轮去噪更新, 得到新的latent
                 if latents.dtype != latents_dtype and torch.backends.mps.is_available():
                     # some platforms (eg. apple mps) misbehave due to a pytorch bug:
                     # https://github.com/pytorch/pytorch/pull/99272
                     latents = latents.to(latents_dtype)
 
-                if callback_on_step_end is not None:
+                if callback_on_step_end is not None:        # None
                     callback_kwargs = {}
                     for k in callback_on_step_end_tensor_inputs:
                         callback_kwargs[k] = locals()[k]
@@ -834,24 +835,24 @@ class QwenImage21Pipeline(DiffusionPipeline, QwenImageLoraLoaderMixin):
                     xm.mark_step()
 
         self._current_timestep = None
-        if output_type == "latent":
+        if output_type == "latent":      # 'pil'
             image = latents
         else:
-            latents = self._unpack_latents(latents, height, width, self.vae_scale_factor)
+            latents = self._unpack_latents(latents, height, width, self.vae_scale_factor)       # (bs, 64, 1, 128, 128), 再反packing回来, 将通道维度展开进空间维度
             latents = latents.to(self.vae.dtype)
             latents_mean = (
-                torch.tensor(self.vae.config.latents_mean)
+                torch.tensor(self.vae.config.latents_mean)      # (64, )
                 .view(1, self.vae.config.z_dim, 1, 1, 1)
                 .to(latents.device, latents.dtype)
-            )
+            )        # (1, 64, 1, 1, 1)
             latents_std = (
                 torch.tensor(self.vae.config.latents_std)
                 .view(1, self.vae.config.z_dim, 1, 1, 1)
                 .to(latents.device, latents.dtype)
-            )
-            latents = latents * latents_std + latents_mean
-            image = self.vae.decode(latents, return_dict=False)[0][:, :, 0]
-            image = self.image_processor.postprocess(image, output_type=output_type)
+            )          # (1, 64, 1, 1, 1)
+            latents = latents * latents_std + latents_mean       # (bs, 64, 1, 128, 128)
+            image = self.vae.decode(latents, return_dict=False)[0][:, :, 0]      # (bs, 4, 2048, 2048)
+            image = self.image_processor.postprocess(image, output_type=output_type)     # [PIL()]
 
         self.maybe_free_model_hooks()
 

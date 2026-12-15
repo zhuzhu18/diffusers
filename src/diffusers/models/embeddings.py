@@ -1027,47 +1027,47 @@ def apply_rotary_emb_allegro(x: torch.Tensor, freqs_cis, positions):
 class TimestepEmbedding(nn.Module):
     def __init__(
         self,
-        in_channels: int,
-        time_embed_dim: int,
+        in_channels: int,        # 256
+        time_embed_dim: int,        # 4096
         act_fn: str = "silu",
         out_dim: int = None,
         post_act_fn: str | None = None,
         cond_proj_dim=None,
-        sample_proj_bias=True,
+        sample_proj_bias=True,        # False
     ):
         super().__init__()
 
         self.linear_1 = nn.Linear(in_channels, time_embed_dim, sample_proj_bias)
 
-        if cond_proj_dim is not None:
+        if cond_proj_dim is not None:       # None
             self.cond_proj = nn.Linear(cond_proj_dim, in_channels, bias=False)
         else:
             self.cond_proj = None
 
         self.act = get_activation(act_fn)
 
-        if out_dim is not None:
+        if out_dim is not None:        # None
             time_embed_dim_out = out_dim
         else:
-            time_embed_dim_out = time_embed_dim
+            time_embed_dim_out = time_embed_dim       # 4096
         self.linear_2 = nn.Linear(time_embed_dim, time_embed_dim_out, sample_proj_bias)
 
-        if post_act_fn is None:
+        if post_act_fn is None:        # None
             self.post_act = None
         else:
             self.post_act = get_activation(post_act_fn)
 
-    def forward(self, sample, condition=None) -> torch.Tensor:
-        if condition is not None:
+    def forward(self, sample, condition=None) -> torch.Tensor:      # (bs+1, 256)
+        if condition is not None:       # None
             sample = sample + self.cond_proj(condition)
-        sample = self.linear_1(sample)
+        sample = self.linear_1(sample)          # (bs+1, 4096)
 
         if self.act is not None:
-            sample = self.act(sample)
+            sample = self.act(sample)       # SiLU激活函数
 
-        sample = self.linear_2(sample)
+        sample = self.linear_2(sample)        # (bs+1, 4096)
 
-        if self.post_act is not None:
+        if self.post_act is not None:       # None
             sample = self.post_act(sample)
         return sample
 

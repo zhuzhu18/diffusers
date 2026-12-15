@@ -59,7 +59,7 @@ class FrozenDict(OrderedDict):
         for key, value in self.items():
             setattr(self, key, value)
 
-        self.__frozen = True
+        self.__frozen = True         # 编译器被编译器修改为_FrozenDict__frozen
 
     def __delitem__(self, *args, **kwargs):
         raise Exception(f"You cannot use ``__delitem__`` on a {self.__class__.__name__} instance.")
@@ -74,7 +74,7 @@ class FrozenDict(OrderedDict):
         raise Exception(f"You cannot use ``update`` on a {self.__class__.__name__} instance.")
 
     def __setattr__(self, name, value):
-        if hasattr(self, "__frozen") and self.__frozen:
+        if hasattr(self, "__frozen") and self.__frozen:       # 无法被拦截, 已被改名为_FrozenDict__frozen
             raise Exception(f"You cannot use ``__setattr__`` on a {self.__class__.__name__} instance.")
         super().__setattr__(name, value)
 
@@ -608,8 +608,8 @@ class ConfigMixin:
                 String containing all the attributes that make up the configuration instance in JSON format.
         """
         config_dict = self._internal_dict if hasattr(self, "_internal_dict") else {}
-        config_dict["_class_name"] = self.__class__.__name__
-        config_dict["_diffusers_version"] = __version__
+        config_dict["_class_name"] = self.__class__.__name__        # 把模型类名加进配置字典
+        config_dict["_diffusers_version"] = __version__        # diffusers版本也加进配置字典
 
         def to_json_saveable(value):
             if isinstance(value, np.ndarray):
@@ -668,8 +668,8 @@ def register_to_config(init):
     @functools.wraps(init)
     def inner_init(self, *args, **kwargs):
         # Ignore private kwargs in the init.
-        init_kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
-        config_init_kwargs = {k: v for k, v in kwargs.items() if k.startswith("_")}
+        init_kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}        # 非下划线开头的关键字参数
+        config_init_kwargs = {k: v for k, v in kwargs.items() if k.startswith("_")}     # 以下划线开头的关键字参数
         if not isinstance(self, ConfigMixin):
             raise RuntimeError(
                 f"`@register_for_config` was applied to {self.__class__.__name__} init method, but this class does "
@@ -679,10 +679,10 @@ def register_to_config(init):
         ignore = getattr(self, "ignore_for_config", [])
         # Get positional arguments aligned with kwargs
         new_kwargs = {}
-        signature = inspect.signature(init)
+        signature = inspect.signature(init)       # QwenImage21Transformer2DModel的__init__构造函数的签名
         parameters = {
             name: p.default for i, (name, p) in enumerate(signature.parameters.items()) if i > 0 and name not in ignore
-        }
+        }       # 第一个参数是self, 除self之外的参数名和默认值的字典
         for arg, name in zip(args, parameters.keys()):
             new_kwargs[name] = arg
 

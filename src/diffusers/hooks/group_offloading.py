@@ -1009,7 +1009,7 @@ def _raise_error_if_accelerate_model_or_sequential_hook_present(module: torch.nn
 def _get_top_level_group_offload_hook(module: torch.nn.Module) -> GroupOffloadingHook | None:
     for submodule in module.modules():
         if hasattr(submodule, "_diffusers_hook"):
-            group_offloading_hook = submodule._diffusers_hook.get_hook(_GROUP_OFFLOADING)
+            group_offloading_hook = submodule._diffusers_hook.get_hook(_GROUP_OFFLOADING)   # GroupOffloadingHook
             if group_offloading_hook is not None:
                 return group_offloading_hook
     return None

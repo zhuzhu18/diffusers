@@ -787,13 +787,13 @@ class DreamBoothDataset(Dataset):
         bucket_divisibility=SIZE_MULTIPLE_OF,
         bucket_base_resolutions=None,
     ):
-        self.size = size
-        self.resolution = size
-        self.center_crop = center_crop
+        self.size = size        # 512
+        self.resolution = size       # 512
+        self.center_crop = center_crop       # False
 
-        self.instance_prompt = instance_prompt
+        self.instance_prompt = instance_prompt       # None
         self.custom_instance_prompts = None
-        self.class_prompt = class_prompt
+        self.class_prompt = class_prompt        # None
 
         # Explicit user-provided bucket list (or None). The concrete list of buckets actually used is
         # built from the data in `self.buckets` during preprocessing below.
@@ -877,11 +877,11 @@ class DreamBoothDataset(Dataset):
             width, height = image.size
 
             # Assign the image to a bucket.
-            target = self._bucket_for_image(height, width)
+            target = self._bucket_for_image(height, width)      # 当前图片宽高对应的分桶的高宽
             if target not in bucket_to_idx:
-                bucket_to_idx[target] = len(self.buckets)
-                self.buckets.append(target)
-            bucket_idx = bucket_to_idx[target]
+                bucket_to_idx[target] = len(self.buckets)     # {(h1, w1): 0, (h2, w2): 1,...}
+                self.buckets.append(target)       # [(h1, w1), (h2, w2),...]
+            bucket_idx = bucket_to_idx[target]      # 当前图片对应的分桶id
 
             # based on the bucket assignment, define the transformations
             image = self.train_transform(
@@ -889,13 +889,13 @@ class DreamBoothDataset(Dataset):
                 size=target,
                 center_crop=args.center_crop,
                 random_flip=args.random_flip,
-            )
-            self.pixel_values.append((image, bucket_idx))
+            )        # 缩放到指定的高宽，并将像素值除以255，归一化到-1到1之间
+            self.pixel_values.append((image, bucket_idx))     # [((3, h, w), bucket_idx),...]
 
         self.num_instance_images = len(self.instance_images)
-        self._length = self.num_instance_images
+        self._length = self.num_instance_images      # 图片数量
 
-        if class_data_root is not None:
+        if class_data_root is not None:         # None
             self.class_data_root = Path(class_data_root)
             self.class_data_root.mkdir(parents=True, exist_ok=True)
             self.class_images_path = list(self.class_data_root.iterdir())
@@ -912,11 +912,11 @@ class DreamBoothDataset(Dataset):
 
     def __getitem__(self, index):
         example = {}
-        instance_image, bucket_idx = self.pixel_values[index % self.num_instance_images]
+        instance_image, bucket_idx = self.pixel_values[index % self.num_instance_images]     # (3, h, w), bucket_idx
         example["index"] = index
         example["instance_images"] = instance_image
         example["bucket_idx"] = bucket_idx
-        if self.custom_instance_prompts:
+        if self.custom_instance_prompts:       # ['xxx',...], 每张图片的prompt
             caption = self.custom_instance_prompts[index % self.num_instance_images]
             if caption:
                 example["instance_prompt"] = caption
@@ -926,7 +926,7 @@ class DreamBoothDataset(Dataset):
         else:  # custom prompts were provided, but length does not match size of image dataset
             example["instance_prompt"] = self.instance_prompt
 
-        if self.class_data_root:
+        if self.class_data_root:        # None
             class_image = Image.open(self.class_images_path[index % self.num_class_images])
             class_image = exif_transpose(class_image)
 
@@ -943,7 +943,7 @@ class DreamBoothDataset(Dataset):
     def _bucket_for_image(self, height, width):
         # An explicit bucket list takes priority: pick the nearest, upscaling smaller images to cover it.
         if self._explicit_buckets is not None:
-            return self._explicit_buckets[find_nearest_bucket(height, width, self._explicit_buckets)]
+            return self._explicit_buckets[find_nearest_bucket(height, width, self._explicit_buckets)]       # 当前图片宽高对应的分桶的高宽
         # On-the-fly bucketing: cap the ladder to the image's own resolution so smaller images are
         # assigned to a smaller bucket rather than being upscaled (mirrors ostris' bucketing).
         if self.use_aspect_ratio_buckets:
@@ -959,23 +959,23 @@ class DreamBoothDataset(Dataset):
 
     def train_transform(self, image, size, center_crop=False, random_flip=False):
         # Resize preserving aspect ratio so the image covers the bucket, then crop to the bucket size.
-        target_height, target_width = size
+        target_height, target_width = size       # 待缩放后的高、宽
         width, height = image.size
         scale = max(target_height / height, target_width / width)
         new_height, new_width = round(height * scale), round(width * scale)
         image = TF.resize(image, [new_height, new_width], interpolation=transforms.InterpolationMode.BILINEAR)
-        if center_crop:
+        if center_crop:       # False
             image = TF.center_crop(image, size)
         else:
             i, j, h, w = transforms.RandomCrop.get_params(image, output_size=size)
-            image = TF.crop(image, i, j, h, w)
+            image = TF.crop(image, i, j, h, w)      # 随机裁剪出指定高宽的区域
         if random_flip and random.random() < 0.5:
             image = TF.hflip(image)
-        return TF.normalize(TF.to_tensor(image), [0.5], [0.5])
+        return TF.normalize(TF.to_tensor(image), [0.5], [0.5])     # 像素值除以255并归一化到-1到1之间
 
 
 def collate_fn(examples, with_prior_preservation=False):
-    indices = [example["index"] for example in examples]
+    indices = [example["index"] for example in examples]     # 当前采样到的batch的图片在原始数据集中的索引
     pixel_values = [example["instance_images"] for example in examples]
     # Keep instance_prompts unchanged for prompt cache precompute; prompts may be extended with class prompts below.
     instance_prompts = [example["instance_prompt"] for example in examples]
@@ -987,11 +987,11 @@ def collate_fn(examples, with_prior_preservation=False):
         pixel_values += [example["class_images"] for example in examples]
         prompts += [example["class_prompt"] for example in examples]
 
-    pixel_values = torch.stack(pixel_values)
+    pixel_values = torch.stack(pixel_values)       # (bs, 3, h, w), 已缩放到分桶的统一的高宽, 像素值-1到1之间
     # Qwen expects a `num_frames` dimension too.
     if pixel_values.ndim == 4:
-        pixel_values = pixel_values.unsqueeze(2)
-    pixel_values = pixel_values.to(memory_format=torch.contiguous_format).float()
+        pixel_values = pixel_values.unsqueeze(2)       # (bs, 3, 1, h, w), 增加一个帧数维度
+    pixel_values = pixel_values.to(memory_format=torch.contiguous_format).float()     # (bs, 3, 1, h, w)
 
     batch = {
         "indices": indices,
@@ -1017,25 +1017,25 @@ class BucketBatchSampler(BatchSampler):
         # Group indices by bucket
         self.bucket_indices = [[] for _ in range(len(self.dataset.buckets))]
         for idx, (_, bucket_idx) in enumerate(self.dataset.pixel_values):
-            self.bucket_indices[bucket_idx].append(idx)
+            self.bucket_indices[bucket_idx].append(idx)     # [[2, 5,...],...], 各个分桶对应的图片索引
 
         self.sampler_len = 0
         for indices_in_bucket in self.bucket_indices:
             num_batches, remainder = divmod(len(indices_in_bucket), self.batch_size)
             self.sampler_len += num_batches
             if remainder > 0 and not self.drop_last:
-                self.sampler_len += 1
+                self.sampler_len += 1        # 所有分桶的总batch数
 
     def __iter__(self):
         batches = []
         for indices_in_bucket in self.bucket_indices:
             shuffled_indices = indices_in_bucket.copy()
-            self.generator.shuffle(shuffled_indices)
+            self.generator.shuffle(shuffled_indices)       # 打乱当前分桶的图片索引顺序
             for i in range(0, len(shuffled_indices), self.batch_size):
-                batch = shuffled_indices[i : i + self.batch_size]
+                batch = shuffled_indices[i : i + self.batch_size]     # 一个batch的图片索引
                 if len(batch) < self.batch_size and self.drop_last:
                     continue
-                batches.append(batch)
+                batches.append(batch)        # [[5, 1, 9, 4,...],...]
 
         self.generator.shuffle(batches)
         for batch in batches:
@@ -1137,10 +1137,10 @@ def main(args):
             "Mixed precision training with bfloat16 is not supported on MPS. Please use fp16 (recommended) or fp32 instead."
         )
 
-    logging_dir = Path(args.output_dir, args.logging_dir)
+    logging_dir = Path(args.output_dir, args.logging_dir)     # tensorboard日志保存的目录
 
     accelerator_project_config = ProjectConfiguration(project_dir=args.output_dir, logging_dir=logging_dir)
-    kwargs = DistributedDataParallelKwargs(find_unused_parameters=True)
+    kwargs = DistributedDataParallelKwargs(find_unused_parameters=True)       # 被DistributedDataParallel封装的一些参数
     accelerator = Accelerator(
         gradient_accumulation_steps=args.gradient_accumulation_steps,
         mixed_precision=args.mixed_precision,
@@ -1163,7 +1163,7 @@ def main(args):
         datefmt="%m/%d/%Y %H:%M:%S",
         level=logging.INFO,
     )
-    logger.info(accelerator.state, main_process_only=False)
+    logger.info(accelerator.state, main_process_only=True)
     if accelerator.is_local_main_process:
         transformers.utils.logging.set_verbosity_warning()
         diffusers.utils.logging.set_verbosity_info()
@@ -1176,7 +1176,7 @@ def main(args):
         set_seed(args.seed)
 
     # Generate class images if prior preservation is enabled.
-    if args.with_prior_preservation:
+    if args.with_prior_preservation:        # False
         class_images_dir = Path(args.class_data_dir)
         if not class_images_dir.exists():
             class_images_dir.mkdir(parents=True)
@@ -1220,7 +1220,7 @@ def main(args):
         if args.output_dir is not None:
             os.makedirs(args.output_dir, exist_ok=True)
 
-        if args.push_to_hub:
+        if args.push_to_hub:       # False
             repo_id = create_repo(
                 repo_id=args.hub_model_id or Path(args.output_dir).name,
                 exist_ok=True,
@@ -1230,7 +1230,7 @@ def main(args):
     processor = Qwen3VLProcessor.from_pretrained(
         args.pretrained_model_name_or_path,
         subfolder="processor",
-        revision=args.revision,
+        revision=args.revision,      # None
     )
 
     # For mixed precision training we cast all non-trainable weights (vae, text_encoder and transformer) to half-precision
@@ -1250,23 +1250,23 @@ def main(args):
     vae = AutoencoderKLQwenImage21.from_pretrained(
         args.pretrained_model_name_or_path,
         subfolder="vae",
-        revision=args.revision,
-        variant=args.variant,
+        revision=args.revision,         # None
+        variant=args.variant,          # None
     )
     # 16 here, so one latent token covers a 16x16 pixel tile.
-    vae_scale_factor = 2 ** len(vae.temperal_downsample)
+    vae_scale_factor = 2 ** len(vae.temperal_downsample)       # 16
     if vae_scale_factor * 2 != SIZE_MULTIPLE_OF:
         raise ValueError(
             f"This checkpoint's VAE scales by {vae_scale_factor}, so sizes must be multiples of "
             f"{vae_scale_factor * 2}, but the resolution checks used {SIZE_MULTIPLE_OF}."
         )
-    latents_mean = (torch.tensor(vae.config.latents_mean).view(1, vae.config.z_dim, 1, 1, 1)).to(accelerator.device)
-    latents_std = 1.0 / torch.tensor(vae.config.latents_std).view(1, vae.config.z_dim, 1, 1, 1).to(accelerator.device)
+    latents_mean = (torch.tensor(vae.config.latents_mean).view(1, vae.config.z_dim, 1, 1, 1)).to(accelerator.device)      # (1, 64, 1, 1, 1)
+    latents_std = 1.0 / torch.tensor(vae.config.latents_std).view(1, vae.config.z_dim, 1, 1, 1).to(accelerator.device)     # (1, 64, 1, 1, 1)
     text_encoder = Qwen3VLForConditionalGeneration.from_pretrained(
         args.pretrained_model_name_or_path, subfolder="text_encoder", revision=args.revision, torch_dtype=weight_dtype
-    )
+    )          # qwen3-vl-instruct 8B文本编码器
     quantization_config = None
-    if args.bnb_quantization_config_path is not None:
+    if args.bnb_quantization_config_path is not None:       # None
         with open(args.bnb_quantization_config_path, "r") as f:
             config_kwargs = json.load(f)
             if "load_in_4bit" in config_kwargs and config_kwargs["load_in_4bit"]:
@@ -1274,14 +1274,14 @@ def main(args):
         quantization_config = BitsAndBytesConfig(**config_kwargs)
 
     transformer = QwenImage21Transformer2DModel.from_pretrained(
-        args.pretrained_model_name_or_path,
+        args.pretrained_model_name_or_path,        # 预训练权重路径
         subfolder="transformer",
-        revision=args.revision,
-        variant=args.variant,
-        quantization_config=quantization_config,
-        torch_dtype=weight_dtype,
+        revision=args.revision,       # None
+        variant=args.variant,         # None
+        quantization_config=quantization_config,      # None
+        torch_dtype=weight_dtype,       # torch.bfloat16
     )
-    if args.bnb_quantization_config_path is not None:
+    if args.bnb_quantization_config_path is not None:      # None
         transformer = prepare_model_for_kbit_training(transformer, use_gradient_checkpointing=False)
 
     # We only train the additional adapter LoRA layers
@@ -1327,9 +1327,9 @@ def main(args):
 
     # now we will add new LoRA weights the transformer layers
     transformer_lora_config = LoraConfig(
-        r=args.rank,
-        lora_alpha=args.lora_alpha,
-        lora_dropout=args.lora_dropout,
+        r=args.rank,          # 16
+        lora_alpha=args.lora_alpha,       # 16
+        lora_dropout=args.lora_dropout,      # 0.0
         init_lora_weights="gaussian",
         target_modules=target_modules,
     )
@@ -1522,13 +1522,13 @@ def main(args):
         buckets=buckets,
         use_aspect_ratio_buckets=use_aspect_ratio_buckets,
     )
-    precompute_latents = args.cache_latents or train_dataset.custom_instance_prompts
-    batch_sampler = BucketBatchSampler(train_dataset, batch_size=args.train_batch_size, drop_last=True, seed=args.seed)
+    precompute_latents = args.cache_latents or train_dataset.custom_instance_prompts    # True, 预计算好latent
+    batch_sampler = BucketBatchSampler(train_dataset, batch_size=args.train_batch_size, drop_last=True, seed=args.seed)     # batch采样器, 从每个分桶里采样图片索引
     train_dataloader = torch.utils.data.DataLoader(
         train_dataset,
         batch_sampler=batch_sampler,
         collate_fn=lambda examples: collate_fn(examples, args.with_prior_preservation),
-        num_workers=args.dataloader_num_workers,
+        num_workers=args.dataloader_num_workers,      # 0
     )
 
     def compute_text_embeddings(prompt, text_encoding_pipeline):
@@ -1547,7 +1547,7 @@ def main(args):
             )
 
     # Handle class prompt for prior-preservation.
-    if args.with_prior_preservation:
+    if args.with_prior_preservation:         # False
         with offload_models(text_encoding_pipeline, device=accelerator.device, offload=args.offload):
             class_prompt_embeds, class_prompt_embeds_mask, _ = compute_text_embeddings(
                 args.class_prompt, text_encoding_pipeline
@@ -1557,13 +1557,13 @@ def main(args):
     # for randomly selected instance samples at training time (see the training loop below).
     if args.caption_dropout > 0:
         with offload_models(text_encoding_pipeline, device=accelerator.device, offload=args.offload):
-            empty_prompt_embeds, empty_prompt_embeds_mask, _ = compute_text_embeddings("", text_encoding_pipeline)
+            empty_prompt_embeds, empty_prompt_embeds_mask, _ = compute_text_embeddings("", text_encoding_pipeline)    # (1, 9, 4096), None
 
     validation_pipeline_args = {}
     validation_image_pad_mask = None
     # The final pass runs on `--final_validation_prompt` when `--validation_prompt` is absent, so the embeddings
     # have to be built for whichever one is set - the text encoder is freed before that pass reaches the pipeline.
-    effective_validation_prompt = args.validation_prompt or args.final_validation_prompt
+    effective_validation_prompt = args.validation_prompt or args.final_validation_prompt      # None None
     if effective_validation_prompt is not None:
         with offload_models(text_encoding_pipeline, device=accelerator.device, offload=args.offload):
             embeds, embeds_mask, image_pad_mask = compute_text_embeddings(
@@ -1577,12 +1577,12 @@ def main(args):
     # we encode them in advance as well. Caches are keyed by dataset index so they stay correct under
     # aspect-ratio bucketing, where the batch composition differs between the caching pass and training.
     if args.cache_latents:
-        instance_latents_cache = [None] * train_dataset.num_instance_images
-        class_latents_cache = [None] * train_dataset.num_instance_images if args.with_prior_preservation else None
+        instance_latents_cache = [None] * train_dataset.num_instance_images       # 每张图片的vae latent缓存
+        class_latents_cache = [None] * train_dataset.num_instance_images if args.with_prior_preservation else None     # None
     if train_dataset.custom_instance_prompts:
-        prompt_embeds_cache = [None] * train_dataset.num_instance_images
+        prompt_embeds_cache = [None] * train_dataset.num_instance_images        # 每张图片的prompt embeds缓存
         prompt_embeds_mask_cache = [None] * train_dataset.num_instance_images
-    if precompute_latents:
+    if precompute_latents:         # True
         cache_batch_sampler = BucketBatchSampler(
             train_dataset, batch_size=args.train_batch_size, drop_last=False, seed=args.seed
         )
@@ -1601,7 +1601,7 @@ def main(args):
                             accelerator.device, non_blocking=True, dtype=vae.dtype
                         )
                         latents = vae.encode(batch["pixel_values"]).latent_dist.sample()
-                    if args.with_prior_preservation:
+                    if args.with_prior_preservation:         # False
                         instance_latents, class_latents = torch.chunk(latents, 2, dim=0)
                     else:
                         instance_latents = latents
@@ -1622,7 +1622,7 @@ def main(args):
                         prompt_embeds_cache[idx] = prompt_embeds[i : i + 1]
                         prompt_embeds_mask_cache[idx] = prompt_embeds_mask[i : i + 1]
 
-        if args.cache_latents:
+        if args.cache_latents:        # True
             assert all(latents is not None for latents in instance_latents_cache), "Latent cache has unfilled entries."
             if args.with_prior_preservation:
                 assert all(latents is not None for latents in class_latents_cache), (
@@ -1642,7 +1642,7 @@ def main(args):
     text_encoding_pipeline = text_encoding_pipeline.to("cpu")
     # The processor stays: it holds no weights, and the pipeline cannot be constructed without one.
     del text_encoder
-    free_memory()
+    free_memory()       # 垃圾回收，并调用torch.cuda.empty_cache()清空cuda缓存
 
     # Scheduler and math around the number of training steps.
     overrode_max_train_steps = False
